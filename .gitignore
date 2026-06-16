@@ -1,0 +1,77 @@
+# ---- macOS ----
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon
+._*
+.Spotlight-V100
+.Trashes
+
+# ---- Environment / secrets ----
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.*
+
+# ---- Logs ----
+*.log
+logs/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# ---- Node / JavaScript ----
+node_modules/
+dist/
+build/
+.cache/
+coverage/
+.next/
+.expo/
+.expo-shared/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# ---- iOS / Xcode ----
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/
+Pods/
+*.ipa
+
+# ---- Android ----
+*.apk
+*.aab
+.gradle/
+local.properties
+captures/
+
+# ---- ML / model artifacts ----
+*.ckpt
+*.pt
+*.pth
+*.onnx
+*.tflite
+*.mlmodel
+models/weights/
+
+# ---- IDE / editors ----
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+
+# ---- Misc ----
+tmp/
+temp/
+.DS_Store?
