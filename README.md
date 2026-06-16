@@ -1,45 +1,98 @@
 # Tuens Mesh
 
-**Map your security camera blind spots in minutes.**
+**Map your security camera coverage — and find the blind spots — in minutes.**
 
-Setting up security cameras is easy. Knowing what they *can't* see is hard. Tuens Mesh combines **AR room scanning** with **AI-powered camera analysis** to build a complete coverage map of any space — showing exactly where each camera is, what it sees (its field of view), and critically, the **blind spots** no camera covers.
+Setting up security cameras is easy. Knowing what they *can't* see is hard. Tuens Mesh lets you lay out a room, drop in your cameras, and instantly see the **field of view of each camera**, the **combined coverage mesh**, and — the whole point — the **blind spots** no camera covers. Upload a still from a real camera feed and AI estimates that camera's type, FOV, range, and mounting to pre-fill it for you.
 
 ---
 
-## The Problem
+## What it does
 
-Homeowners and businesses install cameras throughout offices and homes, but there's no easy tool to verify coverage. People discover blind spots the hard way — after an incident. There's no accessible software to map out gaps in a security camera system *before* they matter.
+- 🗺️ **Floor-plan editor** — draw a room, place cameras, add obstacles (walls, furniture, pillars) that block sight.
+- 📷 **Per-camera field of view** — set direction, FOV angle, and range; see exactly what each camera sees, occluded by walls in real time.
+- 🟢 **Coverage mesh** — the union of every camera's view across the whole floor.
+- 🔴 **Blind-spot detection** — uncovered floor is highlighted and itemized, largest-first, with area and location. This is the headline feature.
+- 🔁 **Redundancy** — see where 2+ cameras overlap, so you know which areas are resilient to a single camera failing.
+- ✨ **AI feed analysis** — upload a camera-feed still + a location; Claude vision estimates camera type, FOV, range, and mounting to pre-fill a new camera.
+- 💾 **Local-first** — your layout saves to the browser automatically; export/import as JSON.
 
-## The Solution
+## How the engine works
 
-A mobile app that lets anyone audit their camera coverage in minutes:
+The coverage analysis is exact 2D geometry, not a guess:
 
-1. **Scan the room** — Use your phone's AR capabilities to capture the geometry of a space (walls, dimensions, layout).
-2. **Add your cameras** — Upload a still image from each camera's feed plus its approximate location.
-3. **AI localization** — The app analyzes each feed against the scanned room to pinpoint the camera's exact position and orientation.
-4. **Coverage & blind spots** — Tuens Mesh estimates each camera's field of view, renders the combined coverage "mesh," and highlights the uncovered blind spots — so you can reposition or add cameras for complete coverage.
+1. **Visibility polygon** — for each camera, rays are cast within its FOV wedge and clipped by every wall and obstacle edge (and by its range), producing the precise region it can see.
+2. **Coverage** — the visibility polygons are unioned (via `polygon-clipping`) and clipped to the room interior (room minus obstacles).
+3. **Blind spots** — `interior − coverage`. Each region is reported with its area and centroid.
+4. **Redundancy** — the union of pairwise camera intersections gives the floor seen by 2+ cameras.
 
-## Core Features (Planned)
+Conservation always holds: `covered + blind = navigable floor`. The math is covered by unit tests in [`src/engine/engine.test.ts`](src/engine/engine.test.ts).
 
-- 📐 **AR room scanning** & 3D reconstruction
-- 📷 **Camera localization** from a single feed image
-- 🔦 **Field-of-view estimation** per camera
-- 🕳️ **Blind spot / coverage-gap detection** and visualization
-- 🗺️ **Multi-camera coverage mesh** across an entire property
-- 💡 **Placement recommendations** to close coverage gaps
+---
+
+## Quick start
+
+```bash
+npm install
+npm run dev          # web app at http://localhost:5173
+```
+
+The app is fully usable with no backend. To enable the **AI feed analysis** feature, run the proxy too:
+
+```bash
+cp .env.example .env        # then set ANTHROPIC_API_KEY
+npm run dev:all             # web app + AI proxy together
+```
+
+| Script            | What it does                                            |
+| ----------------- | ------------------------------------------------------- |
+| `npm run dev`     | Vite dev server (web app only)                          |
+| `npm run server`  | Express AI proxy on :8787 (needs `ANTHROPIC_API_KEY`)   |
+| `npm run dev:all` | Both, concurrently                                      |
+| `npm run build`   | Type-check + production build to `dist/`                |
+| `npm test`        | Run the engine unit tests (Vitest)                      |
+| `npm run typecheck` | Type-check without emitting                           |
+
+### AI feature & your API key
+
+The Anthropic key stays **server-side** in the Express proxy ([`server/index.ts`](server/index.ts)) — it is never shipped to the browser. The proxy uses Claude vision with a forced tool call to return structured `{ fov, range, mount, ... }`. Default model is `claude-opus-4-8`; override with `TUENS_MODEL` in `.env`. Without a key, the feature degrades gracefully and you add cameras manually.
+
+---
+
+## Tech stack
+
+- **React 18 + Vite + TypeScript**
+- **Tailwind CSS + shadcn/ui** (dark "OLED" design system; slate base + green coverage accent)
+- **Zustand** for state (with `localStorage` persistence)
+- **polygon-clipping** for robust polygon boolean ops
+- **SVG** for the interactive, pan/zoom floor-plan canvas
+- **Express + @anthropic-ai/sdk** for the AI proxy
+
+## Project layout
+
+```
+src/
+  engine/        # the coverage IP — geometry, visibility, coverage (+ tests)
+  store/         # Zustand scene store
+  components/    # FloorPlanCanvas, Inspector, CoverageReport, CameraFeedAnalyzer, ...
+  components/ui/ # shadcn/ui primitives
+  hooks/         # useCoverage, useKeyboard
+  lib/           # cn(), svg path helpers, formatting, API client
+server/          # Express AI proxy
+```
+
+## Keyboard shortcuts
+
+`V` select · `C` add camera · `O` draw obstacle · `Del` remove selected · `Esc` deselect.
+
+---
+
+## Roadmap
+
+- **AR capture** — scan a room with WebXR / native ARKit to auto-generate the floor plan and camera positions, feeding the same engine. (v1 uses a drawn floor plan; the geometry engine is capture-agnostic.)
+- **Numeric direction from AI** — infer camera bearing, not just FOV/range.
+- **3D coverage** — vertical FOV and mounting height for multi-floor / ceiling analysis.
+- **Polygonal rooms** — non-rectangular boundaries with draggable vertices.
 
 ## Status
 
-🚧 **Early development** — project scaffolding. Architecture and tech stack are being finalized.
-
-## Tech Stack (TBD)
-
-To be decided. Candidate areas:
-
-- **AR scanning:** ARKit (iOS) / ARCore (Android) / WebXR / cross-platform (React Native, Flutter, Unity)
-- **AI vision:** camera localization, pose estimation, and FOV inference from feed imagery
-- **Geometry engine:** field-of-view projection and blind-spot computation over the scanned mesh
-
----
-
-*This project is in active design. Contributions and ideas welcome.*
+🚧 Early but functional. The coverage engine, floor-plan editor, and AI analysis all work today.

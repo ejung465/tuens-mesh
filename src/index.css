@@ -1,0 +1,99 @@
+@import url("https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /*
+   * Tuens Mesh — Dark Mode (OLED) design system.
+   * Generated via ui-ux-pro-max: slate base + green "covered" accent.
+   * The app is dark-only; tokens live on :root and .dark alike.
+   */
+  :root,
+  .dark {
+    --background: 222 84% 5%; /* #020617 slate-950 */
+    --foreground: 210 40% 98%; /* #F8FAFC slate-50 */
+
+    --card: 222 47% 9%; /* near slate-900 */
+    --card-foreground: 210 40% 98%;
+
+    --popover: 222 47% 9%;
+    --popover-foreground: 210 40% 98%;
+
+    --primary: 142 71% 45%; /* #22C55E green-500 — "covered" */
+    --primary-foreground: 144 80% 7%;
+
+    --secondary: 217 33% 17%; /* #1E293B slate-800 */
+    --secondary-foreground: 210 40% 98%;
+
+    --muted: 217 33% 15%;
+    --muted-foreground: 215 20% 65%; /* slate-400 */
+
+    --accent: 217 33% 18%;
+    --accent-foreground: 210 40% 98%;
+
+    --destructive: 0 72% 51%; /* red — blind spot / danger */
+    --destructive-foreground: 210 40% 98%;
+
+    --warning: 38 92% 50%; /* amber — partial / single-camera */
+    --warning-foreground: 38 92% 8%;
+
+    --border: 217 33% 20%;
+    --input: 217 33% 22%;
+    --ring: 142 71% 45%;
+
+    --radius: 0.6rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+
+  /* Custom slim scrollbars to match the dark surface */
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply rounded-full;
+    background: hsl(217 33% 22%);
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: hsl(217 33% 30%);
+  }
+}
+
+@layer utilities {
+  /* Subtle grid texture used behind the canvas / hero surfaces */
+  .bg-grid {
+    background-image:
+      linear-gradient(to right, hsl(217 33% 18% / 0.5) 1px, transparent 1px),
+      linear-gradient(to bottom, hsl(217 33% 18% / 0.5) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+
+  .text-glow {
+    text-shadow: 0 0 12px hsl(142 71% 45% / 0.45);
+  }
+
+  .tabular {
+    font-variant-numeric: tabular-nums;
+  }
+}

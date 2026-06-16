@@ -71,6 +71,10 @@ models/weights/
 !.vscode/extensions.json
 *.swp
 
+# ---- Build / tooling artifacts ----
+*.tsbuildinfo
+.claude/settings.local.json
+
 # ---- Misc ----
 tmp/
 temp/
