@@ -35,6 +35,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    // High alert runs `open -a "Tuens Mesh"`: bring the live view to the front
+    // even if the window was minimized or the app hidden.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        bringToFront()
+        return true
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if window.isMiniaturized { bringToFront() }
+    }
+
+    func bringToFront() {
+        NSApp.unhide(nil)
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        // Close any open clip so the live view is what's showing.
+        webView.evaluateJavaScript("typeof closeModal === 'function' && closeModal()", completionHandler: nil)
+    }
+
     @objc func load() {
         retryTimer?.invalidate()
         webView.load(URLRequest(url: dashboardURL, cachePolicy: .reloadIgnoringLocalCacheData))

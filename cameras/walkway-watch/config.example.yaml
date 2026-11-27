@@ -19,7 +19,6 @@ detection:
   model: "yolov8n.pt"
   confidence: 0.45
   poll_interval_seconds: 0.5 # how often YOLO looks at the newest live frame
-  cooldown_seconds: 120 # min gap between repeat alerts for the same zone + Person/Pet
   categories: # alert label -> COCO classes
     Person: ["person"]
     Pet: ["dog", "cat"]
@@ -55,6 +54,21 @@ dashboard:
   port: 8765 # http://localhost:8765, this Mac only
 
 armed_by_default: true # used until the first arm/disarm (then state.json wins)
+
+# Phone view: pushes open the alert's live view + clip at http://<tailscale_host>:<port>,
+# reachable from Tailscale devices only, with this login. Leave the password as
+# CHANGE_ME to disable it (pushes then open go2rtc's live view).
+remote:
+  enabled: true
+  port: 8766
+  username: "frontdoor"
+  password: "CHANGE_ME"
+
+alerts:
+  new_visit_after_seconds: 30 # a new visit (and fresh alerts) after nobody has been in a zone this long
+  priority: # ntfy levels: min, low, default, high, urgent. Home/Away is switched in the dashboard.
+    home: {Person: high, Pet: default, Vehicle: low}
+    away: {Person: urgent, Pet: high, Vehicle: default}
 
 recording:
   enabled: true

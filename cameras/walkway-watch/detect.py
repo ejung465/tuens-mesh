@@ -10,9 +10,12 @@ few times a second, and assigns each detection to a named zone:
                 guess the brand with CLIP zero-shot -> "Tesla 72%" / "Unknown"
 
 When ARMED, alerts go to every enabled channel (Mac banner, ntfy push) with a
-picture. When DISARMED, detection keeps running for the dashboard but nothing
-is sent. Arm/disarm from the dashboard (http://localhost:8765) or the
-"Tuens Mesh" Mac app.
+picture, once per visit per zone + type, at a priority set by Home / Away.
+Clicking one opens that alert's page: live view + the incident clip (on the
+phone via a login-protected, Tailscale-only view). High alert brings the Mac
+app to the front when someone comes up the walkway. When DISARMED, detection
+keeps running for the dashboard but nothing is sent. Settings live in the
+dashboard (http://localhost:8765) / the "Tuens Mesh" Mac app.
 
 Usage:
     python detect.py                     # watcher + dashboard (what launchd runs)
@@ -23,6 +26,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
+import hmac
+import ipaddress
 import json
 import os
 import re
@@ -93,6 +99,23 @@ def load_config(path: Path) -> dict:
     host = g.get("tailscale_host") or get_lan_ip()
     remote_host = f"{host}:{parsed.port}" if parsed.port else host
     cfg["_remote_view_url"] = f"{parsed.scheme}://{remote_host}/stream.html?src={g['stream']}"
+
+    # Phone view: a password-protected, view-only copy of the incident page,
+    # reachable only over Tailscale. Without it, pushes open go2rtc's live view.
+    rem = cfg.setdefault("remote", {})
+    rem.setdefault("port", 8766)
+    cfg["_remote_base"] = None
+    if rem.get("enabled", True) and g.get("tailscale_host"):
+        if not rem.get("username") or not rem.get("password") or "CHANGE_ME" in str(rem.get("password")):
+            log("[config] remote.username / remote.password not set: phone pushes open go2rtc's live view only")
+        else:
+            cfg["_remote_base"] = f"http://{g['tailscale_host']}:{rem['port']}"
+
+    alerts = cfg.setdefault("alerts", {})
+    alerts.setdefault("new_visit_after_seconds", 30)
+    pri = alerts.setdefault("priority", {})
+    pri.setdefault("home", {"Person": "high", "Pet": "default", "Vehicle": "low"})
+    pri.setdefault("away", {"Person": "urgent", "Pet": "high", "Vehicle": "default"})
 
     if "ntfy" in cfg.get("notify", {}).get("channels", []):
         topic = cfg["notify"].get("ntfy", {}).get("topic", "")
@@ -181,26 +204,32 @@ class SnapshotStore:
                     (self.clips_dir / (p.stem + ext)).unlink(missing_ok=True)
         return path
 
-    def recent(self, n: int = 30, recording_stem: str | None = None) -> list[dict]:
+    def describe(self, p: Path, recording_stems: set[str] = frozenset()) -> dict:
+        stamp, _, rest = p.stem.partition("_")
+        when = time.strptime(stamp, "%Y%m%d-%H%M%S")
+        item = {"file": p.name, "stem": p.stem, "time": time.strftime("%Y-%m-%d %H:%M:%S", when),
+                "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None}
+        if self.clips_dir:
+            clip, meta = self.clips_dir / (p.stem + ".mp4"), self.clips_dir / (p.stem + ".json")
+            if clip.is_file():
+                item["clip"] = clip.name
+                try:
+                    item["duration"] = json.loads(meta.read_text())["duration"]
+                except (OSError, ValueError, KeyError):
+                    pass
+            elif p.stem in recording_stems:
+                item["recording"] = True
+        return item
+
+    def recent(self, n: int = 30, recording_stems: set[str] = frozenset()) -> list[dict]:
         files = sorted((p for p in self.dir.glob("*.jpg") if self.NAME.match(p.name)), reverse=True)[:n]
-        out = []
-        for p in files:
-            stamp, _, rest = p.stem.partition("_")
-            when = time.strptime(stamp, "%Y%m%d-%H%M%S")
-            item = {"file": p.name, "time": time.strftime("%Y-%m-%d %H:%M:%S", when),
-                    "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None}
-            if self.clips_dir:
-                clip, meta = self.clips_dir / (p.stem + ".mp4"), self.clips_dir / (p.stem + ".json")
-                if clip.is_file():
-                    item["clip"] = clip.name
-                    try:
-                        item["duration"] = json.loads(meta.read_text())["duration"]
-                    except (OSError, ValueError, KeyError):
-                        pass
-                elif p.stem == recording_stem:
-                    item["recording"] = True
-            out.append(item)
-        return out
+        return [self.describe(p, recording_stems) for p in files]
+
+    def find(self, stem: str, recording_stems: set[str] = frozenset()) -> dict | None:
+        p = self.dir / f"{stem}.jpg"
+        if not self.NAME.match(p.name) or not p.is_file():
+            return None
+        return self.describe(p, recording_stems)
 
 
 # ---------------------------------------------------------------------------
@@ -644,8 +673,12 @@ def _header_safe(s: str) -> str:
     return s.encode("latin-1", errors="replace").decode("latin-1")
 
 
+NTFY_PRIORITIES = ("min", "low", "default", "high", "urgent")
+
+
 def send_ntfy_notification(
-    ntfy_cfg: dict, title: str, message: str, tag: str, view_url: str, jpeg_bytes: bytes
+    ntfy_cfg: dict, title: str, message: str, tag: str, view_url: str, jpeg_bytes: bytes,
+    priority: str = "default",
 ) -> None:
     url = f"{ntfy_cfg['server'].rstrip('/')}/{ntfy_cfg['topic']}"
     headers = {
@@ -654,7 +687,7 @@ def send_ntfy_notification(
         "Tags": tag,
         "Filename": "snapshot.jpg",
         "Click": view_url,
-        "Priority": "default",
+        "Priority": priority if priority in NTFY_PRIORITIES else "default",
     }
     try:
         r = requests.post(url, data=jpeg_bytes, headers=headers, timeout=20)
@@ -705,19 +738,36 @@ def crop_to_subject(img: np.ndarray, box: tuple, max_width: int = 1280) -> np.nd
     return out
 
 
-def notify_all(cfg: dict, title: str, subtitle: str, message: str, tag: str, jpeg_bytes: bytes) -> None:
+def notify_all(cfg: dict, title: str, subtitle: str, message: str, tag: str, jpeg_bytes: bytes,
+               stem: str | None = None, priority: str = "default") -> None:
+    """stem: the alert's saved picture / clip name. Clicking opens its incident
+    page (live view + that clip) on the Mac, and over Tailscale on the phone."""
     notify_cfg = cfg["notify"]
+    mac_url = f"{cfg['_view_url']}incident/{stem}" if stem else cfg["_view_url"]
+    phone_url = (f"{cfg['_remote_base']}/incident/{stem}" if stem and cfg.get("_remote_base")
+                 else cfg["_remote_view_url"])
     for channel in notify_cfg.get("channels", []):
         if channel == "mac":
-            send_mac_notification(
-                notify_cfg["mac"], title, subtitle, message, cfg["_view_url"], alert_image_file(jpeg_bytes)
-            )
+            send_mac_notification(notify_cfg["mac"], title, subtitle, message, mac_url, alert_image_file(jpeg_bytes))
         elif channel == "ntfy":
-            send_ntfy_notification(
-                notify_cfg["ntfy"], title, f"{subtitle} - {message}", tag, cfg["_remote_view_url"], jpeg_bytes
-            )
+            send_ntfy_notification(notify_cfg["ntfy"], title, f"{subtitle} - {message}", tag, phone_url,
+                                   jpeg_bytes, priority)
         else:
             log(f"unknown notify channel {channel!r}, skipping")
+
+
+APP_NAME = "Tuens Mesh"
+
+
+def pop_open_app() -> None:
+    """High alert: wake the display and bring the Tuens Mesh app (live view) to the front."""
+    try:
+        subprocess.Popen(["caffeinate", "-u", "-t", "20"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run(["open", "-a", APP_NAME], capture_output=True, timeout=10)
+        log("[high alert] opened the app" if r.returncode == 0
+            else f"[high alert] could not open the app: {r.stderr.decode()[:200]}")
+    except Exception as e:
+        log(f"[high alert] failed: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -756,21 +806,49 @@ def to_jpeg(img: np.ndarray, quality: int = 85) -> bytes:
 
 
 class SystemState:
+    MODES = ("home", "away")
+
     def __init__(self, default_armed: bool):
         self.lock = threading.Lock()
         self.armed = default_armed
         # Parked-car alerts are off by default so phone pushes stay about people/pets.
         self.car_alerts = False
+        # High alert: a person in the Walkway pops the Tuens Mesh app open on this Mac.
+        self.high_alert = False
+        # Home / away sets how loud alerts are. Away (the louder one) until told otherwise.
+        self.mode = "away"
         try:
             saved = json.loads(STATE_FILE.read_text())
             self.armed = bool(saved.get("armed", self.armed))
             self.car_alerts = bool(saved.get("car_alerts", self.car_alerts))
+            self.high_alert = bool(saved.get("high_alert", self.high_alert))
+            if saved.get("mode") in self.MODES:
+                self.mode = saved["mode"]
         except (OSError, ValueError, AttributeError):
             pass
         self.snapshot: dict = {"detections": [], "frame": [0, 0], "updated": 0}
 
     def _save(self) -> None:
-        STATE_FILE.write_text(json.dumps({"armed": self.armed, "car_alerts": self.car_alerts}))
+        STATE_FILE.write_text(json.dumps({"armed": self.armed, "car_alerts": self.car_alerts,
+                                          "high_alert": self.high_alert, "mode": self.mode}))
+
+    def public(self) -> dict:
+        return {"armed": self.armed, "car_alerts": self.car_alerts,
+                "high_alert": self.high_alert, "mode": self.mode}
+
+    def set_high_alert(self, on: bool) -> None:
+        with self.lock:
+            self.high_alert = on
+            self._save()
+        log(f"high alert {'ON' if on else 'OFF'}")
+
+    def set_mode(self, mode: str) -> None:
+        if mode not in self.MODES:
+            raise ValueError(mode)
+        with self.lock:
+            self.mode = mode
+            self._save()
+        log(f"mode {mode.upper()}")
 
     def set_armed(self, armed: bool) -> None:
         with self.lock:
@@ -793,10 +871,39 @@ class SystemState:
 CLIP_NAME = re.compile(r"^\d{8}-\d{6}_[a-z0-9_.-]+\.mp4$")
 
 
+STEM_NAME = re.compile(r"^\d{8}-\d{6}_[a-z0-9_.-]+$")
+TAILNET = ipaddress.ip_network("100.64.0.0/10")  # Tailscale's address range
+
+
 def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: SnapshotStore,
-                 incidents: IncidentRecorder | None):
-    port = cfg["dashboard"]["port"]
-    allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+                 incidents: IncidentRecorder | None, remote: bool = False):
+    """remote=False: the full dashboard on localhost.
+    remote=True: the phone's view over Tailscale — password required, only the
+    incident page / live view / pictures / clips and the home-away switch. It
+    can't disarm the system or change alert settings."""
+    if remote:
+        rem = cfg["remote"]
+        allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
+        expected_auth = "Basic " + base64.b64encode(f"{rem['username']}:{rem['password']}".encode()).decode()
+    else:
+        port = cfg["dashboard"]["port"]
+        allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+        expected_auth = None
+    remote_get = ("/incident/", "/api/incident/", "/clips/", "/snapshots/")
+    remote_get_exact = ("/video.mjpg", "/frame.jpg")
+    setters = {"/api/arm": ("armed", state.set_armed),
+               "/api/car-alerts": ("car_alerts", state.set_car_alerts),
+               "/api/high-alert": ("high_alert", state.set_high_alert),
+               "/api/mode": ("mode", state.set_mode)}
+    remote_post = ("/api/mode",)
+
+    def recording_stems() -> set[str]:
+        if not incidents:
+            return set()
+        stems = {p.stem for p in incidents.pending}
+        if incidents.active:
+            stems.add(incidents.active.stem)
+        return stems
     zones_public = [{"name": z["name"], "label": z["label"], "type": z["type"], "polygon": z["polygon"]}
                     for z in cfg["zones"]]
     jpeg_cache = {"seq": -1, "bytes": b""}
@@ -819,7 +926,32 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
 
         def _host_ok(self) -> bool:
             # Blocks DNS-rebinding: a web page can't reach us under another name.
-            return self.headers.get("Host", "") in allowed_hosts
+            if self.headers.get("Host", "") not in allowed_hosts:
+                return False
+            if not remote:
+                return True
+            try:  # remote: Tailscale devices only, and only with the password
+                if ipaddress.ip_address(self.client_address[0]) not in TAILNET:
+                    return False
+            except ValueError:
+                return False
+            return True
+
+        def _authed(self) -> bool:
+            if not remote:
+                return True
+            given = self.headers.get("Authorization", "").encode("utf-8", "replace")
+            if hmac.compare_digest(given, expected_auth.encode()):
+                return True
+            self._send(401, b"login required", "text/plain", {"WWW-Authenticate": 'Basic realm="Tuens Mesh"'})
+            return False
+
+        def _remote_allows(self, path: str, post: bool) -> bool:
+            if not remote:
+                return True
+            if post:
+                return path in remote_post
+            return path in remote_get_exact or path.startswith(remote_get)
 
         def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
             self.send_response(code)
@@ -837,24 +969,35 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
         def do_GET(self):
             if not self._host_ok():
                 return self._send(403, b"forbidden", "text/plain")
+            if not self._authed():
+                return
             path = urlsplit(self.path).path
+            if not self._remote_allows(path, post=False):
+                return self._send(404, b"not found", "text/plain")
             if path in ("/", "/index.html"):
                 return self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if path.startswith("/incident/"):
+                if not STEM_NAME.match(unquote(path[len("/incident/"):])):
+                    return self._send(404, b"not found", "text/plain")
+                return self._send(200, (WEB_DIR / "incident.html").read_bytes(), "text/html; charset=utf-8")
+            if path.startswith("/api/incident/"):
+                stem = unquote(path[len("/api/incident/"):])
+                item = store.find(stem, recording_stems()) if STEM_NAME.match(stem) else None
+                if item is None:
+                    return self._json({"error": "not found"}, 404)
+                with state.lock:
+                    item.update(mode=state.mode, armed=state.armed)
+                item.update(online=grabber.online, remote=remote)
+                return self._json(item)
             if path == "/api/state":
                 with state.lock:
-                    snap = dict(state.snapshot, armed=state.armed, car_alerts=state.car_alerts)
+                    snap = dict(state.snapshot, **state.public())
                 snap.update(online=grabber.online, zones=zones_public, now=time.time(),
                             recording=bool(incidents and incidents.active),
                             storage=incidents.usage() if incidents else None)
                 return self._json(snap)
             if path == "/api/events":
-                active = incidents.active.stem if incidents and incidents.active else None
-                pending = {p.stem for p in incidents.pending} if incidents else set()
-                events = store.recent(30, recording_stem=active)
-                for e in events:
-                    if e["file"][:-4] in pending:
-                        e["recording"] = True
-                return self._json(events)
+                return self._json(store.recent(30, recording_stems()))
             if path.startswith("/clips/") and incidents:
                 name = unquote(path[len("/clips/"):])
                 f = incidents.dir / name
@@ -934,19 +1077,24 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
             # header without a CORS preflight, which we never approve.
             if not self._host_ok() or self.headers.get("X-Front-Door") != "1":
                 return self._send(403, b"forbidden", "text/plain")
-            routes = {"/api/arm": ("armed", state.set_armed),
-                      "/api/car-alerts": ("car_alerts", state.set_car_alerts)}
-            route = routes.get(urlsplit(self.path).path)
-            if route is None:
+            if not self._authed():
+                return
+            path = urlsplit(self.path).path
+            route = setters.get(path)
+            if route is None or not self._remote_allows(path, post=True):
                 return self._send(404, b"not found", "text/plain")
             key, setter = route
             try:
                 n = int(self.headers.get("Content-Length", "0"))
                 value = json.loads(self.rfile.read(min(n, 1024)) or b"{}")[key]
-                if not isinstance(value, bool):
+                if key == "mode":
+                    if value not in SystemState.MODES:
+                        raise ValueError
+                elif not isinstance(value, bool):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
-                return self._json({"error": f"send {{\"{key}\": true|false}}"}, 400)
+                hint = '"home"|"away"' if key == "mode" else "true|false"
+                return self._json({"error": f"send {{\"{key}\": {hint}}}"}, 400)
             setter(value)
             return self._json({key: value})
 
@@ -1054,13 +1202,41 @@ def main() -> None:
         label = f"{brand} {conf:.0%}" if brand != "Unknown" else f"Unknown (best {top3[0][0]} {conf:.0%})" if top3 else "Unknown"
         jpeg = to_jpeg(crop_to_subject(draw(frame, cfg, dets, highlight=track.box,
                                             labels={track.box: label}), track.box))
-        store.save(jpeg, f"parking_{brand}".lower().replace(" ", "-"))
+        snap = store.save(jpeg, f"parking_{brand}".lower().replace(" ", "-"))
         message = f"{conf:.0%} confidence" if brand != "Unknown" else f"best guess {conf:.0%}"
-        notify_all(cfg, "Parking", f"Car parked: {brand}", message, TAGS["Vehicle"], jpeg)
+        notify_all(cfg, "Parking", f"Car parked: {brand}", message, TAGS["Vehicle"], jpeg,
+                   stem=snap.stem, priority=priority_for("Vehicle"))
+
+    def priority_for(category: str) -> str:
+        with state.lock:
+            mode = state.mode
+        return cfg["alerts"]["priority"].get(mode, {}).get(category, "default")
+
+    if cfg["_remote_base"]:
+        remote_handler = make_handler(cfg, state, grabber, store, incidents, remote=True)
+        ts_host, ts_port = cfg["go2rtc"]["tailscale_host"], cfg["remote"]["port"]
+
+        def serve_remote() -> None:
+            # Tailscale may come up after us (e.g. at login): keep trying to bind.
+            while True:
+                try:
+                    rs = ThreadingHTTPServer((ts_host, ts_port), remote_handler)
+                except OSError as e:
+                    log(f"[remote] can't listen on {ts_host}:{ts_port} yet ({e.strerror}), retrying in 30s")
+                    time.sleep(30)
+                    continue
+                rs.daemon_threads = True
+                log(f"[remote] phone view on {cfg['_remote_base']} (Tailscale only, login required)")
+                rs.serve_forever()
+
+        threading.Thread(target=serve_remote, daemon=True, name="remote").start()
 
     started, startup_grace = time.monotonic(), 30.0
-    last_notified: dict[tuple, float] = {}
-    cooldown = det_cfg["cooldown_seconds"]
+    # A "visit" lasts until nobody has been in a zone for new_visit_after_seconds.
+    # Each zone + Person/Pet alerts once per visit, so someone lingering doesn't
+    # spam you, but stepping from the Yard onto the Walkway always alerts.
+    visit_gap = float(cfg["alerts"]["new_visit_after_seconds"])
+    visit: dict = {"keys": set(), "last_seen": -1e18, "stem": None}
     poll = det_cfg["poll_interval_seconds"]
     log(f"watching {cfg['_rtsp_url']}, zones={[z['name'] for z in cfg['zones']]}, "
         f"every {poll}s, channels={cfg['notify']['channels']}, armed={state.armed}")
@@ -1110,23 +1286,38 @@ def main() -> None:
                                                             best[key].box))
                 return pictures[key]
 
+            if best:
+                if now - visit["last_seen"] > visit_gap:
+                    visit = {"keys": set(), "last_seen": now, "stem": None}
+                visit["last_seen"] = now
+            new_keys = [k for k in best if k not in visit["keys"]]
+
             # One saved picture (+ clip) per incident, however long it lasts.
             if best and incidents and incidents.active is None:
                 key = max(best, key=lambda k: best[k].conf)
                 snap_path = store.save(picture(key), f"{key[0]}_{key[1]}".lower())
                 incidents.start(snap_path.stem, f"{key[0]} {key[1]}", time.time())
-            elif best and not incidents and any(
-                    now - last_notified.get(k, -1e18) >= cooldown for k in best):
-                key = max(best, key=lambda k: best[k].conf)
-                store.save(picture(key), f"{key[0]}_{key[1]}".lower())
+                visit["stem"] = snap_path.stem
+            elif new_keys and not incidents:
+                key = max(new_keys, key=lambda k: best[k].conf)
+                visit["stem"] = store.save(picture(key), f"{key[0]}_{key[1]}".lower()).stem
+            if incidents and incidents.active:
+                visit["stem"] = incidents.active.stem
 
-            # Alerts, with a cooldown per zone + Person/Pet.
-            for (label, category), d in best.items():
-                if now - last_notified.get((label, category), -1e18) < cooldown:
-                    continue
-                last_notified[(label, category)] = now
-                notify_all(cfg, label, f"{category} detected", f"{d.conf:.0%} confidence",
-                           TAGS.get(category, "warning"), picture((label, category)))
+            # High alert: a person on the walkway pops the app open right away.
+            with state.lock:
+                high_alert = state.high_alert
+            if high_alert and ("Walkway", "Person") in new_keys:
+                threading.Thread(target=pop_open_app, daemon=True).start()
+
+            for key in new_keys:
+                visit["keys"].add(key)
+                label, category = key
+                d = best[key]
+                approaching = key == ("Walkway", "Person") and ("Yard", "Person") in visit["keys"]
+                subtitle = "Person approaching the door" if approaching else f"{category} detected"
+                notify_all(cfg, label, subtitle, f"{d.conf:.0%} confidence", TAGS.get(category, "warning"),
+                           picture(key), stem=visit["stem"], priority=priority_for(category))
             seen = bool(best)
         else:
             seen = False  # no new frame: the incident ends post_seconds after it was last seen

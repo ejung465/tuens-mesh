@@ -38,6 +38,13 @@
   .arm.car { font-weight: 500; color: var(--muted); }
   .arm.car.on { border-color: rgba(56,189,248,.5); background: rgba(56,189,248,.12); color: var(--text); }
   .arm.car.on .knob { background: var(--car); }
+  .arm.high.on { border-color: rgba(250,204,21,.55); background: rgba(250,204,21,.12); color: var(--text); }
+  .arm.high.on .knob { background: var(--person); }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; background: var(--panel); }
+  .seg button { border: 0; background: transparent; color: var(--muted); font: 600 13px/1 inherit; padding: 10px 13px; cursor: pointer; }
+  .seg button.on[data-mode="home"] { background: rgba(56,189,248,.16); color: #38bdf8; }
+  .seg button.on[data-mode="away"] { background: rgba(249,115,22,.16); color: #f97316; }
+  header { flex-wrap: wrap; }
 
   main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
@@ -112,6 +119,10 @@
   <span class="cam">Front door</span>
   <div class="status"><span id="dot" class="dot"></span><span id="statusText">Connecting…</span></div>
   <div class="spacer"></div>
+  <div class="seg" id="mode" title="Home: people alerts are high priority. Away: urgent.">
+    <button data-mode="home">Home</button><button data-mode="away">Away</button>
+  </div>
+  <button id="highAlert" class="arm car high" disabled title="When a person comes up the walkway, wake the screen and bring this app to the front with the live view."><span class="knob"></span><span id="highText">High alert</span></button>
   <button id="carAlerts" class="arm car" disabled title="Parked-car alerts (pictures + phone pushes). Off keeps alerts about people and pets only."><span class="knob"></span><span id="carText">Car alerts</span></button>
   <button id="arm" class="arm" disabled><span class="knob"></span><span id="armText">…</span></button>
 </header>
@@ -160,7 +171,7 @@
 const $ = (id) => document.getElementById(id);
 const CAT_COLOR = { Person: "var(--person)", Pet: "var(--pet)", Vehicle: "var(--car)" };
 const ZONE_COLOR = { Walkway: "var(--z-walkway)", Yard: "var(--z-yard)", Parking: "var(--z-parking)" };
-let armed = null, carAlerts = null, zonesDrawn = false;
+let armed = null, carAlerts = null, highAlert = null, mode = null, zonesDrawn = false;
 
 // Overlay toggle (remembered per browser; fine if storage is unavailable)
 let showOverlay = true;
@@ -225,13 +236,22 @@ function render(s) {
   $("carAlerts").classList.toggle("on", carAlerts);
   $("carText").textContent = carAlerts ? "Car alerts on" : "Car alerts off";
 
+  highAlert = !!s.high_alert;
+  $("highAlert").disabled = false;
+  $("highAlert").classList.toggle("on", highAlert);
+  $("highText").textContent = highAlert ? "High alert on" : "High alert off";
+
+  mode = s.mode;
+  for (const b of $("mode").querySelectorAll("button")) b.classList.toggle("on", b.dataset.mode === mode);
+
   const count = (cat, zoned) => (s.detections || []).filter((d) => d.category === cat && (!zoned || d.zone)).length;
   const parked = (s.detections || []).filter((d) => d.parking);
   $("now").innerHTML = `
     <div><span>People in zones</span><b>${count("Person", true)}</b></div>
     <div><span>Pets in zones</span><b>${count("Pet", true)}</b></div>
     <div><span>Cars in parking spot</span><b>${parked.length}</b></div>
-    <div><span>Alerts</span><b>${armed ? (carAlerts ? "People, pets, cars" : "People, pets") : "Off (disarmed)"}</b></div>`;
+    <div><span>Alerts</span><b>${armed ? (carAlerts ? "People, pets, cars" : "People, pets") : "Off (disarmed)"}</b></div>
+    <div><span>People alerts</span><b>${!armed ? "Off" : mode === "away" ? "Urgent (away)" : "High (home)"}</b></div>`;
   $("recPill").classList.toggle("show", !!s.recording);
   if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB (oldest clips loop out; pictures stay)`;
 }
@@ -295,14 +315,18 @@ $("arm").onclick = async () => {
   } finally { $("arm").disabled = false; }
 };
 
-$("carAlerts").onclick = async () => {
-  if (carAlerts === null) return;
-  $("carAlerts").disabled = true;
+async function setting(path, body, btn) {
+  if (btn) btn.disabled = true;
   try {
-    const r = await fetch("/api/car-alerts", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
-      body: JSON.stringify({ car_alerts: !carAlerts }) });
-    if (r.ok) carAlerts = (await r.json()).car_alerts;
-  } finally { $("carAlerts").disabled = false; }
+    await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
+      body: JSON.stringify(body) });
+  } finally { if (btn) btn.disabled = false; }
+}
+$("carAlerts").onclick = () => carAlerts !== null && setting("/api/car-alerts", { car_alerts: !carAlerts }, $("carAlerts"));
+$("highAlert").onclick = () => highAlert !== null && setting("/api/high-alert", { high_alert: !highAlert }, $("highAlert"));
+$("mode").onclick = (ev) => {
+  const b = ev.target.closest("button");
+  if (b && mode !== null && b.dataset.mode !== mode) setting("/api/mode", { mode: b.dataset.mode });
 };
 
 // Reconnect the video if the stream drops

@@ -6,8 +6,10 @@ Home front-door watcher for the Tapo TC82 (`front_door` in `../go2rtc.yaml`).
   (`rtsp://localhost:8554/front_door`), runs YOLOv8n on the newest frame
   every 0.5s.
 - **Walkway / Yard** zones: alerts `Person 87%` / `Pet 74%`, with a cropped
-  picture, on both channels (Mac banner + ntfy push). 2-minute cooldown per
-  zone + type.
+  picture, on both channels (Mac banner + ntfy push). Alerts come **once per
+  visit** per zone + type: someone lingering doesn't spam you, but stepping
+  from the Yard onto the Walkway always alerts right away ("Person approaching
+  the door"). A visit ends after 30s with nobody in any zone.
 - **Parking** zone: once a car sits still for 60s, CLIP guesses the brand
   (`Tesla 72%`, or `Unknown` under 35%). The guess always shows on the live
   view; the alert (picture + push) is sent only when **Car alerts** is on in
@@ -15,6 +17,36 @@ Home front-door watcher for the Tapo TC82 (`front_door` in `../go2rtc.yaml`).
   and pets.
 - **Arm / disarm**: when disarmed, detection keeps running for the dashboard but
   no alerts are sent or saved. The setting survives restarts (`state.json`).
+
+## Home / Away, priorities, High alert
+
+Switches in the dashboard header:
+
+| Switch | What it does |
+|---|---|
+| **Home / Away** | Sets push priority. Home: people `high`. Away: people `urgent`, pets `high`. On iPhone, high and urgent both arrive as Time Sensitive (allow that once for the ntfy app in Settings → Notifications). Away is the default. |
+| **High alert** | A person on the Walkway wakes the Mac's screen and brings the Tuens Mesh app to the front with the live view, no click needed. Off by default. |
+| **Car alerts** | Parked-car pictures + pushes. Off by default. |
+| **Armed** | Master switch for every alert. |
+
+Priorities per mode are in `alerts.priority` in `config.yaml`.
+
+Home/Away can flip automatically with two iPhone Shortcuts automations
+(Leave home → away, Arrive home → home). The exact URL and header to paste
+are in `phone-shortcuts.txt` (gitignored, because it contains the login).
+
+## What a notification opens
+
+Clicking an alert opens that alert's page: **live view and the clip side by
+side** (stacked on a phone). While the person is still there it shows the
+picture with "still recording", and swaps in the clip a few seconds after
+they leave.
+
+- Mac banner → `http://localhost:8765/incident/<name>`
+- Phone push → `http://<tailscale_host>:8766/incident/<name>`. This phone
+  view only answers Tailscale devices, needs the login in `remote:` (same as
+  go2rtc's), and can only view and switch Home/Away. It can't disarm or
+  change other settings.
 
 ## Incident clips (loop recording)
 
@@ -74,10 +106,10 @@ One-off tools (stop nothing, run alongside):
 
 ## Phone link (ntfy)
 
-Tapping a push opens go2rtc's live view at `go2rtc.tailscale_host` (works away
-from home while Tailscale is on, on both Mac and phone). go2rtc asks other
-devices for a login (`api.username` / `api.password` in `../go2rtc.yaml`).
-This Mac doesn't need it.
+Tapping a push opens the alert page above (works away from home while
+Tailscale is on). Without a `remote:` login set, it falls back to go2rtc's
+plain live view. go2rtc also asks other devices for a login (`api.username` /
+`api.password` in `../go2rtc.yaml`). This Mac doesn't need either.
 
 ## Car brand accuracy, honestly
 
