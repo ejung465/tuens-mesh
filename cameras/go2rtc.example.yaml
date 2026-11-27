@@ -1,0 +1,25 @@
+api:
+  listen: ":1984"
+  # The API (and /api/streams, which shows camera passwords) needs a login from
+  # other devices; requests from this Mac itself skip it.
+  username: "frontdoor"
+  password: "CHANGE_ME"
+
+# Only this Mac reads the RTSP restream (walkway-watch); not exposed to the LAN.
+rtsp:
+  listen: "127.0.0.1:8554"
+
+streams:
+  # Official local RTSP (models with a "Camera Account" toggle, e.g. Tapo C210):
+  # rtsp://<local-rtsp-username>:<local-rtsp-password>@<camera-ip>:554/stream1
+  tc210: "rtsp://CAMERA_ACCOUNT_USER:CAMERA_ACCOUNT_PASS@192.168.0.X:554/stream1"
+
+  # Battery/doorbell models with no RTSP toggle (e.g. Tapo TC82) — go2rtc talks
+  # TP-Link's proprietary local protocol (TCP/8800) instead. Requires:
+  #   Tapo app → Me → Tapo Lab → Third-Party Compatibility → ON
+  # on that camera, or port 8800 stays closed and this times out.
+  # <CLOUD-PASSWORD> is your TP-Link account password — not the RTSP account.
+  front_door: "tapo://CLOUD_PASSWORD@192.168.0.X"
+
+log:
+  level: warn

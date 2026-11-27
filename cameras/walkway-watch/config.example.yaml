@@ -1,0 +1,69 @@
+# Copy to config.yaml (gitignored) and fill in. Coordinates are normalized
+# 0..1 of the camera frame, origin top-left.
+
+go2rtc:
+  base_url: "http://localhost:1984"
+  stream: "front_door"
+  # rtsp_url: "rtsp://localhost:8554/front_door"   # default, derived from base_url + stream
+  tailscale_host: "" # this Mac's Tailscale IP, so the phone's ntfy link works away from home
+
+notify:
+  channels: ["mac", "ntfy"] # remove one to disable it
+  mac:
+    sound: "Glass"
+  ntfy:
+    server: "https://ntfy.sh"
+    topic: "CHANGE_ME" # the topic name IS the password: keep it unguessable
+
+detection:
+  model: "yolov8n.pt"
+  confidence: 0.45
+  poll_interval_seconds: 0.5 # how often YOLO looks at the newest live frame
+  cooldown_seconds: 120 # min gap between repeat alerts for the same zone + Person/Pet
+  categories: # alert label -> COCO classes
+    Person: ["person"]
+    Pet: ["dog", "cat"]
+  vehicle_classes: ["car", "truck", "bus", "motorcycle"]
+
+# presence: Person/Pet alerts, matched by the feet point (bottom-center of the box)
+# parking:  cars matched by box center; brand guessed after they sit still
+# Anything outside every zone (buffers, the public sidewalk) never alerts.
+zones:
+  - name: walkway
+    label: Walkway
+    type: presence
+    polygon: [[0.52, 0.50], [0.59, 0.50], [0.69, 1.0], [0.55, 1.0]]
+  - name: yard
+    label: Yard
+    type: presence
+    polygon: [[0.1, 0.54], [0.52, 0.54], [0.55, 1.0], [0.0, 1.0]]
+  - name: parking
+    label: Parking
+    type: parking
+    polygon: [[0.43, 0.24], [0.85, 0.25], [0.85, 0.36], [0.43, 0.34]]
+
+parking:
+  stationary_seconds: 60
+  max_drift_fraction: 0.03 # box-center movement (fraction of frame width) still counted as "parked"
+  forget_after_seconds: 30 # drop a car if unseen this long (handles brief occlusion)
+  min_box_width_fraction: 0.08 # smaller boxes are far-away cars, never "parked here"
+  clip_model: "openai/clip-vit-large-patch14"
+  brand_min_confidence: 0.35 # below this, report "Unknown"
+  brands: ["Toyota", "Honda", "Ford", "Chevrolet", "Tesla", "Nissan", "Hyundai", "Kia", "Jeep", "Subaru", "BMW", "Mercedes-Benz", "Audi", "Volkswagen", "Lexus", "Mazda"]
+
+dashboard:
+  port: 8765 # http://localhost:8765, this Mac only
+
+armed_by_default: true # used until the first arm/disarm (then state.json wins)
+
+recording:
+  enabled: true
+  save_dir: "clips"
+  pre_seconds: 5 # video kept from before the person/pet showed up
+  post_seconds: 3 # keep recording this long after they leave
+  max_clip_seconds: 600 # a very long incident is split into 10-minute clips
+  max_storage_gb: 50 # loop: oldest videos are deleted past this; their pictures stay
+
+snapshots:
+  save_dir: "snapshots"
+  keep_last: 5000 # pictures are small (~0.2 MB); kept even after their video loops out

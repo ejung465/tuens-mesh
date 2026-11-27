@@ -15,6 +15,18 @@ Icon
 *.key
 secrets.*
 
+# ---- Camera / go2rtc local config (real IPs + credentials) ----
+cameras/go2rtc.yaml
+!cameras/go2rtc.example.yaml
+
+# ---- Walkway watch (real ntfy topic + saved alert snapshots) ----
+cameras/walkway-watch/config.yaml
+!cameras/walkway-watch/config.example.yaml
+cameras/walkway-watch/snapshots/
+cameras/walkway-watch/state.json
+cameras/walkway-watch/clips/
+cameras/TuensMeshApp/build/
+
 # ---- Logs ----
 *.log
 logs/

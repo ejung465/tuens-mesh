@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tuens Mesh</title>
+<style>
+  :root {
+    --bg: #0b0d10; --panel: #14171c; --line: #242a32; --text: #e8ebef; --muted: #8b95a3;
+    --armed: #ef4444; --disarmed: #64748b; --ok: #22c55e;
+    --person: #facc15; --pet: #f472b6; --car: #38bdf8;
+    --z-walkway: #ef4444; --z-yard: #22c55e; --z-parking: #f59e0b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 14px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 16px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  .intro { margin-left: 6px; padding: 2px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; vertical-align: 2px;
+    letter-spacing: .4px; text-transform: uppercase; color: var(--car); background: rgba(56,189,248,.14); }
+  .cam { color: var(--muted); font-size: 13px; padding-left: 12px; border-left: 1px solid var(--line); }
+  .soon { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+  .soon b { color: var(--text); font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--disarmed); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(34,197,94,.18); }
+  .spacer { flex: 1; }
+  .arm { display: flex; align-items: center; gap: 10px; padding: 8px 14px 8px 12px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-weight: 600;
+    cursor: pointer; transition: background .15s, border-color .15s; }
+  .arm .knob { width: 34px; height: 20px; border-radius: 999px; background: var(--disarmed); position: relative; transition: background .15s; }
+  .arm .knob::after { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
+    background: #fff; transition: transform .15s; }
+  .arm.on { border-color: rgba(239,68,68,.5); background: rgba(239,68,68,.12); }
+  .arm.on .knob { background: var(--armed); }
+  .arm.on .knob::after { transform: translateX(14px); }
+  .arm:disabled { opacity: .6; cursor: wait; }
+
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden;
+    border: 1px solid var(--line); }
+  .stage img.video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+  .overlay { position: absolute; inset: 0; pointer-events: none; transition: opacity .15s; }
+  .overlay.hidden { opacity: 0; }
+  .overlay svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .zone { stroke-width: 1.5; vector-effect: non-scaling-stroke; fill-opacity: .07; stroke-opacity: .45; stroke-dasharray: 6 4; }
+  .zlabel { position: absolute; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px;
+    opacity: .55; text-shadow: 0 1px 2px #000; transform: translate(-50%, -50%); white-space: nowrap; }
+  .box { position: absolute; border: 2px solid var(--c); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
+  .tag { position: absolute; left: -2px; bottom: 100%; margin-bottom: 3px; padding: 2px 6px; border-radius: 4px;
+    background: var(--c); color: #0b0d10; font-size: 12px; font-weight: 700; white-space: nowrap; }
+  .tag small { font-weight: 600; opacity: .75; }
+
+  .toggle { position: absolute; top: 10px; right: 10px; z-index: 2; display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 999px; border: 1px solid rgba(255,255,255,.18); background: rgba(11,13,16,.65);
+    backdrop-filter: blur(6px); color: var(--text); font: 600 12px/1 inherit; cursor: pointer; }
+  .toggle .sw { width: 26px; height: 15px; border-radius: 999px; background: #475569; position: relative; transition: background .15s; }
+  .toggle .sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .toggle.on .sw { background: var(--car); }
+  .toggle.on .sw::after { transform: translateX(11px); }
+  .offline { position: absolute; inset: 0; display: none; place-items: center; color: var(--muted); background: rgba(0,0,0,.6); font-size: 15px; }
+  .offline.show { display: grid; }
+
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 10px; color: var(--muted); font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 2px; background: var(--c); display: inline-block; }
+
+  aside { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px; align-self: start;
+    max-height: calc(100vh - 100px); overflow: auto; }
+  aside h2 { font-size: 13px; font-weight: 600; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .now { margin-bottom: 14px; display: grid; gap: 6px; }
+  .now div { display: flex; justify-content: space-between; font-size: 13px; }
+  .now b { font-variant-numeric: tabular-nums; }
+  .event { display: grid; grid-template-columns: 84px 1fr; gap: 10px; align-items: center; padding: 6px; border-radius: 8px;
+    color: inherit; text-decoration: none; }
+  .event:hover { background: rgba(255,255,255,.04); }
+  .event img { width: 84px; height: 56px; object-fit: cover; border-radius: 6px; background: #000; }
+  .event b { display: block; font-size: 13px; }
+  .event span { color: var(--muted); font-size: 12px; }
+  .empty { color: var(--muted); font-size: 13px; }
+  .event { cursor: pointer; }
+  .thumb { position: relative; }
+  .thumb .play { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; font-size: 18px;
+    text-shadow: 0 1px 4px #000; }
+  .badge { display: inline-block; margin-left: 6px; padding: 0 5px; border-radius: 4px; font-size: 11px; font-weight: 700;
+    background: rgba(255,255,255,.1); color: var(--muted); }
+  .badge.rec { background: rgba(239,68,68,.18); color: var(--armed); }
+  .rec-pill { position: absolute; top: 10px; left: 10px; z-index: 2; display: none; align-items: center; gap: 6px;
+    padding: 5px 9px; border-radius: 999px; background: rgba(11,13,16,.7); color: #fff; font: 700 12px/1 inherit; }
+  .rec-pill.show { display: flex; }
+  .rec-pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--armed); animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .25; } }
+  .storage { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .modal { position: fixed; inset: 0; z-index: 10; display: none; place-items: center; background: rgba(0,0,0,.78); padding: 24px; }
+  .modal.show { display: grid; }
+  .modal .card { width: min(1100px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .modal video, .modal img { display: block; width: 100%; max-height: 75vh; background: #000; }
+  .modal .bar { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+  .modal .bar b { flex: 1; }
+  .modal .bar a, .modal .bar button { color: var(--text); background: transparent; border: 1px solid var(--line); border-radius: 8px;
+    padding: 5px 10px; font: inherit; font-size: 13px; cursor: pointer; text-decoration: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Tuens Mesh <span class="intro" title="More features and a more complete security system are coming soon.">Intro</span></h1>
+  <span class="cam">Front door</span>
+  <div class="status"><span id="dot" class="dot"></span><span id="statusText">Connecting…</span></div>
+  <div class="spacer"></div>
+  <button id="arm" class="arm" disabled><span class="knob"></span><span id="armText">…</span></button>
+</header>
+
+<main>
+  <section>
+    <div class="stage" id="stage">
+      <img class="video" src="/video.mjpg" alt="Front door live view">
+      <div class="overlay" id="overlay">
+        <svg id="zones" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
+        <div id="zoneLabels"></div>
+        <div id="boxes"></div>
+      </div>
+      <div class="rec-pill" id="recPill"><i></i>REC</div>
+      <button class="toggle on" id="toggle" title="Show or hide detection boxes and zones"><span class="sw"></span>Overlays</button>
+      <div class="offline" id="offline">Camera offline. Reconnecting…</div>
+    </div>
+    <div class="legend">
+      <span style="--c:var(--person)"><i></i>Person</span>
+      <span style="--c:var(--pet)"><i></i>Pet</span>
+      <span style="--c:var(--car)"><i></i>Car</span>
+      <span style="--c:var(--z-walkway)"><i></i>Walkway zone</span>
+      <span style="--c:var(--z-yard)"><i></i>Yard zone</span>
+      <span style="--c:var(--z-parking)"><i></i>Parking zone</span>
+    </div>
+  </section>
+
+  <aside>
+    <h2>Right now</h2>
+    <div class="now" id="now"></div>
+    <h2>Recent alerts</h2>
+    <div id="events"><div class="empty">No alerts yet.</div></div>
+    <div class="storage" id="storage"></div>
+    <div class="soon"><b>Tuens Mesh intro version.</b> More features and a more complete security system are coming soon.</div>
+  </aside>
+</main>
+
+<div class="modal" id="modal">
+  <div class="card">
+    <div id="modalMedia"></div>
+    <div class="bar"><b id="modalTitle"></b><a id="modalOpen" target="_blank">Open file</a><button id="modalClose">Close</button></div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const CAT_COLOR = { Person: "var(--person)", Pet: "var(--pet)", Vehicle: "var(--car)" };
+const ZONE_COLOR = { Walkway: "var(--z-walkway)", Yard: "var(--z-yard)", Parking: "var(--z-parking)" };
+let armed = null, zonesDrawn = false;
+
+// Overlay toggle (remembered per browser; fine if storage is unavailable)
+let showOverlay = true;
+try { showOverlay = localStorage.getItem("overlay") !== "off"; } catch (e) {}
+function applyOverlay() {
+  $("toggle").classList.toggle("on", showOverlay);
+  $("overlay").classList.toggle("hidden", !showOverlay);
+}
+$("toggle").onclick = () => {
+  showOverlay = !showOverlay; applyOverlay();
+  try { localStorage.setItem("overlay", showOverlay ? "on" : "off"); } catch (e) {}
+};
+applyOverlay();
+
+function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+const pct = (x) => Math.round(x * 100) + "%";
+
+function drawZones(zones) {
+  const svg = $("zones"); let labels = "";
+  svg.innerHTML = zones.map((z) => {
+    const c = ZONE_COLOR[z.label] || "#94a3b8";
+    const cx = z.polygon.reduce((a, p) => a + p[0], 0) / z.polygon.length;
+    const cy = z.polygon.reduce((a, p) => a + p[1], 0) / z.polygon.length;
+    if (z.name !== "walkway_side") labels += `<div class="zlabel" style="left:${cx * 100}%;top:${cy * 100}%;color:${c}">${esc(z.label)}</div>`;
+    return `<polygon class="zone" points="${z.polygon.map((p) => p.join(",")).join(" ")}" style="fill:${c};stroke:${c}"/>`;
+  }).join("");
+  $("zoneLabels").innerHTML = labels;
+  zonesDrawn = true;
+}
+
+function label(d) {
+  if (d.category !== "Vehicle") return `${d.category} ${pct(d.conf)}`;
+  const p = d.parking;
+  if (!p) return `Car ${pct(d.conf)}`;
+  if (p.status === "identified") return p.brand === "Unknown" ? `Unknown brand <small>best ${pct(p.brand_conf)}</small>` : `${esc(p.brand)} ${pct(p.brand_conf)}`;
+  if (p.status === "identifying") return `Car ${pct(d.conf)} <small>identifying…</small>`;
+  return `Car ${pct(d.conf)} <small>parked ${p.parked_seconds}s</small>`;
+}
+
+function render(s) {
+  if (!zonesDrawn && s.zones) drawZones(s.zones);
+  if (s.frame && s.frame[0]) $("stage").style.aspectRatio = `${s.frame[0]} / ${s.frame[1]}`;
+  $("boxes").innerHTML = (s.detections || []).map((d) => {
+    const [x1, y1, x2, y2] = d.box;
+    return `<div class="box" style="--c:${CAT_COLOR[d.category]};left:${x1 * 100}%;top:${y1 * 100}%;width:${(x2 - x1) * 100}%;height:${(y2 - y1) * 100}%">
+      <div class="tag">${label(d)}</div></div>`;
+  }).join("");
+
+  const live = s.online;
+  $("dot").classList.toggle("live", live);
+  $("statusText").textContent = live ? "Live" : "Camera offline";
+  $("offline").classList.toggle("show", !live);
+
+  armed = s.armed;
+  const btn = $("arm");
+  btn.disabled = false;
+  btn.classList.toggle("on", armed);
+  $("armText").textContent = armed ? "Armed" : "Disarmed";
+
+  const count = (cat, zoned) => (s.detections || []).filter((d) => d.category === cat && (!zoned || d.zone)).length;
+  const parked = (s.detections || []).filter((d) => d.parking);
+  $("now").innerHTML = `
+    <div><span>People in zones</span><b>${count("Person", true)}</b></div>
+    <div><span>Pets in zones</span><b>${count("Pet", true)}</b></div>
+    <div><span>Cars in parking spot</span><b>${parked.length}</b></div>
+    <div><span>Alerts</span><b>${armed ? "On" : "Off (disarmed)"}</b></div>`;
+  $("recPill").classList.toggle("show", !!s.recording);
+  if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB (oldest clips loop out; pictures stay)`;
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state", { cache: "no-store" });
+    render(await r.json());
+  } catch (e) {
+    $("dot").classList.remove("live");
+    $("statusText").textContent = "Watcher not running";
+  }
+  setTimeout(poll, 400);
+}
+
+let events = [];
+async function loadEvents() {
+  try {
+    events = await (await fetch("/api/events", { cache: "no-store" })).json();
+    $("events").innerHTML = events.length ? events.map((e, i) => {
+      const badge = e.recording ? `<span class="badge rec">REC</span>`
+        : e.clip ? `<span class="badge">${e.duration ? e.duration + "s" : "clip"}</span>` : "";
+      return `<div class="event" data-i="${i}">
+        <div class="thumb"><img loading="lazy" src="/snapshots/${encodeURIComponent(e.file)}" alt="">${e.clip ? `<div class="play">▶</div>` : ""}</div>
+        <div><b>${esc(e.what)}${badge}</b><span>${esc(e.time)}</span></div></div>`;
+    }).join("") : `<div class="empty">No alerts yet.</div>`;
+  } catch (e) {}
+  setTimeout(loadEvents, 5000);
+}
+
+$("events").onclick = (ev) => {
+  const row = ev.target.closest(".event");
+  if (!row) return;
+  const e = events[+row.dataset.i];
+  const pic = "/snapshots/" + encodeURIComponent(e.file);
+  if (e.clip) {
+    const src = "/clips/" + encodeURIComponent(e.clip);
+    $("modalMedia").innerHTML = `<video src="${src}" poster="${pic}" controls autoplay playsinline></video>`;
+    $("modalOpen").href = src;
+  } else {
+    $("modalMedia").innerHTML = `<img src="${pic}" alt="">`;
+    $("modalOpen").href = pic;
+  }
+  $("modalTitle").textContent = `${e.what} · ${e.time}${e.recording ? " · still recording" : e.clip ? "" : " · picture only"}`;
+  $("modal").classList.add("show");
+};
+function closeModal() { $("modal").classList.remove("show"); $("modalMedia").innerHTML = ""; }
+$("modalClose").onclick = closeModal;
+$("modal").onclick = (ev) => { if (ev.target.id === "modal") closeModal(); };
+document.addEventListener("keydown", (ev) => { if (ev.key === "Escape") closeModal(); });
+
+$("arm").onclick = async () => {
+  if (armed === null) return;
+  const next = !armed;
+  if (!next && !confirm("Disarm? You won't get alerts until you arm it again.")) return;
+  $("arm").disabled = true;
+  try {
+    const r = await fetch("/api/arm", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
+      body: JSON.stringify({ armed: next }) });
+    if (r.ok) armed = (await r.json()).armed;
+  } finally { $("arm").disabled = false; }
+};
+
+// Reconnect the video if the stream drops
+document.querySelector("img.video").onerror = function () { setTimeout(() => { this.src = "/video.mjpg?" + Date.now(); }, 3000); };
+
+poll(); loadEvents();
+</script>
+</body>
+</html>

@@ -1,0 +1,1133 @@
+#!/usr/bin/env python3
+"""
+Walkway watch — home front-door security watcher.
+
+Reads the front_door camera continuously (go2rtc RTSP restream), runs YOLO a
+few times a second, and assigns each detection to a named zone:
+
+  presence zones (walkway, yard): people by their feet point -> "Person 87%"
+  parking zone: cars by box center; once a car has sat still for N seconds,
+                guess the brand with CLIP zero-shot -> "Tesla 72%" / "Unknown"
+
+When ARMED, alerts go to every enabled channel (Mac banner, ntfy push) with a
+picture. When DISARMED, detection keeps running for the dashboard but nothing
+is sent. Arm/disarm from the dashboard (http://localhost:8765) or the
+"Tuens Mesh" Mac app.
+
+Usage:
+    python detect.py                     # watcher + dashboard (what launchd runs)
+    python detect.py --once              # one pass: print zone hits (+ brand guesses), exit
+    python detect.py --annotate out.jpg  # one pass, draw zones + detections to an image, exit
+    python detect.py --test-notify       # one test notification per channel, exit
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import requests  # noqa: E402
+import yaml  # noqa: E402
+from ultralytics import YOLO  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+STATE_FILE = HERE / "state.json"  # persisted armed/disarmed (gitignored)
+WEB_DIR = HERE / "web"
+
+
+# ---------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------
+
+
+def get_lan_ip() -> str:
+    """Best-effort LAN-facing IP of this Mac (UDP connect sends no packets)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def load_config(path: Path) -> dict:
+    with open(path) as f:
+        cfg = yaml.safe_load(f)
+    g = cfg.get("go2rtc", {})
+    if not g.get("base_url") or not g.get("stream"):
+        sys.exit(f"[config] {path} is missing go2rtc.base_url / go2rtc.stream.")
+    base = g["base_url"].rstrip("/")
+    parsed = urlsplit(g["base_url"])
+    cfg["_snapshot_url"] = f"{base}/api/frame.jpeg?src={g['stream']}"
+    cfg["_rtsp_url"] = g.get("rtsp_url") or f"rtsp://{parsed.hostname}:8554/{g['stream']}"
+
+    dash = cfg.setdefault("dashboard", {})
+    dash.setdefault("port", 8765)
+    # The Mac banner opens the dashboard on this Mac.
+    cfg["_view_url"] = f"http://localhost:{dash['port']}/"
+
+    # ntfy fires on a phone, so its click-through can't use "localhost" (the
+    # phone would resolve that to itself). Prefer Tailscale (works anywhere),
+    # else this Mac's home LAN IP (home Wi-Fi only). The dashboard is
+    # localhost-only (it can disarm the system), so the phone gets go2rtc's
+    # plain live view.
+    host = g.get("tailscale_host") or get_lan_ip()
+    remote_host = f"{host}:{parsed.port}" if parsed.port else host
+    cfg["_remote_view_url"] = f"{parsed.scheme}://{remote_host}/stream.html?src={g['stream']}"
+
+    if "ntfy" in cfg.get("notify", {}).get("channels", []):
+        topic = cfg["notify"].get("ntfy", {}).get("topic", "")
+        if not topic or "CHANGE_ME" in topic:
+            sys.exit(
+                f"[config] {path} has 'ntfy' enabled but no real topic set. "
+                "Fill in notify.ntfy.topic, or remove 'ntfy' from notify.channels."
+            )
+
+    zones = cfg.get("zones") or []
+    if not zones:
+        sys.exit(f"[config] {path} has no zones defined.")
+    for z in zones:
+        if z.get("type") not in ("presence", "parking"):
+            sys.exit(f"[config] zone {z.get('name')!r} has unknown type {z.get('type')!r}")
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
+
+
+def fetch_frame(snapshot_url: str, timeout: float = 20.0) -> np.ndarray | None:
+    """One-off snapshot via go2rtc (used by --once / --annotate / --test-notify)."""
+    try:
+        resp = requests.get(snapshot_url, timeout=timeout)
+        resp.raise_for_status()
+        if not resp.content:
+            raise ValueError("empty response")
+        return cv2.imdecode(np.frombuffer(resp.content, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except Exception as e:
+        log(f"frame fetch failed: {e}")
+        return None
+
+
+def restart_go2rtc() -> None:
+    subprocess.run(["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/com.jpxco.go2rtc"], check=False)
+
+
+def point_in_polygon(x: float, y: float, polygon: list[list[float]]) -> bool:
+    """Ray-casting test; polygon and point share normalized 0..1 coords."""
+    inside = False
+    j = len(polygon) - 1
+    for i in range(len(polygon)):
+        xi, yi = polygon[i]
+        xj, yj = polygon[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def iou(a: tuple, b: tuple) -> float:
+    ix1, iy1 = max(a[0], b[0]), max(a[1], b[1])
+    ix2, iy2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+class SnapshotStore:
+    """Keeps the last N alert snapshots on disk, pruning older ones."""
+
+    NAME = re.compile(r"^\d{8}-\d{6}_[a-z0-9_.-]+\.jpg$")
+
+    def __init__(self, save_dir: Path, keep_last: int):
+        self.dir = save_dir
+        self.keep_last = keep_last
+        self.dir.mkdir(parents=True, exist_ok=True)
+
+        self.clips_dir: Path | None = None  # set when incident recording is on
+
+    def save(self, jpeg_bytes: bytes, label: str) -> Path:
+        path = self.dir / f"{time.strftime('%Y%m%d-%H%M%S')}_{label}.jpg"
+        path.write_bytes(jpeg_bytes)
+        files = sorted(self.dir.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
+        for p in files[: max(0, len(files) - self.keep_last)]:
+            p.unlink(missing_ok=True)
+            if self.clips_dir:  # a clip never outlives its picture
+                for ext in (".mp4", ".json"):
+                    (self.clips_dir / (p.stem + ext)).unlink(missing_ok=True)
+        return path
+
+    def recent(self, n: int = 30, recording_stem: str | None = None) -> list[dict]:
+        files = sorted((p for p in self.dir.glob("*.jpg") if self.NAME.match(p.name)), reverse=True)[:n]
+        out = []
+        for p in files:
+            stamp, _, rest = p.stem.partition("_")
+            when = time.strptime(stamp, "%Y%m%d-%H%M%S")
+            item = {"file": p.name, "time": time.strftime("%Y-%m-%d %H:%M:%S", when),
+                    "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None}
+            if self.clips_dir:
+                clip, meta = self.clips_dir / (p.stem + ".mp4"), self.clips_dir / (p.stem + ".json")
+                if clip.is_file():
+                    item["clip"] = clip.name
+                    try:
+                        item["duration"] = json.loads(meta.read_text())["duration"]
+                    except (OSError, ValueError, KeyError):
+                        pass
+                elif p.stem == recording_stem:
+                    item["recording"] = True
+            out.append(item)
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Live frames (continuous RTSP read in a background thread)
+# ---------------------------------------------------------------------------
+
+
+class FrameGrabber(threading.Thread):
+    """Keeps the newest camera frame in memory. Reconnects on drop-outs and
+    restarts go2rtc if the camera stays unreachable (it can wedge)."""
+
+    def __init__(self, url: str):
+        super().__init__(daemon=True, name="grabber")
+        self.url = url
+        self.lock = threading.Lock()
+        self.frame: np.ndarray | None = None
+        self.seq = 0
+        self.last_frame_at = 0.0
+        self.stop = threading.Event()
+
+    def latest(self) -> tuple[np.ndarray | None, int]:
+        with self.lock:
+            return self.frame, self.seq
+
+    @property
+    def online(self) -> bool:
+        return time.monotonic() - self.last_frame_at < 10
+
+    def run(self) -> None:
+        while not self.stop.is_set():  # never let an unexpected error kill the camera feed
+            try:
+                self._run()
+            except Exception as e:
+                log(f"grabber error: {e!r}, restarting it")
+                time.sleep(3)
+
+    def _run(self) -> None:
+        failed_connects = 0
+        while not self.stop.is_set():
+            cap = cv2.VideoCapture(self.url, cv2.CAP_FFMPEG)
+            if not cap.isOpened():
+                failed_connects += 1
+                log(f"stream open failed ({failed_connects})")
+            else:
+                log("stream connected")
+                misses = 0
+                while not self.stop.is_set():
+                    ok, frame = cap.read()
+                    if not ok:
+                        misses += 1
+                        if misses > 50:
+                            break
+                        time.sleep(0.1)
+                        continue
+                    misses, failed_connects = 0, 0
+                    with self.lock:
+                        self.frame, self.seq = frame, self.seq + 1
+                    self.last_frame_at = time.monotonic()
+                log("stream dropped")
+                failed_connects += 1
+            cap.release()
+            if failed_connects >= 3:
+                log("camera unreachable 3 times in a row, restarting go2rtc")
+                restart_go2rtc()
+                failed_connects = 0
+                time.sleep(8)
+            else:
+                time.sleep(3)
+
+
+# ---------------------------------------------------------------------------
+# Incident clips: rolling 2-second chunks -> one clip per incident
+# ---------------------------------------------------------------------------
+
+SEGMENT_SECONDS = 2  # the camera sends a keyframe every ~2s; chunks can't be shorter
+
+
+class SegmentRecorder(threading.Thread):
+    """ffmpeg copies the camera stream (no re-encoding, ~0.5% CPU) into
+    2-second .ts chunks in a buffer folder. Old chunks are pruned unless an
+    incident still needs them."""
+
+    def __init__(self, url: str, buf_dir: Path):
+        super().__init__(daemon=True, name="segments")
+        self.url = url
+        self.dir = buf_dir
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.stop = threading.Event()
+        self.proc: subprocess.Popen | None = None
+
+    def run(self) -> None:
+        if shutil.which("ffmpeg") is None:
+            log("[clips] ffmpeg not found on PATH, incident clips disabled")
+            return
+        while not self.stop.is_set():
+            self.proc = subprocess.Popen(
+                ["ffmpeg", "-nostdin", "-loglevel", "fatal", "-rtsp_transport", "tcp", "-i", self.url,
+                 "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k",
+                 "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-strftime", "1",
+                 str(self.dir / "seg_%Y%m%d-%H%M%S.ts")],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            self.proc.wait()
+            if not self.stop.is_set():
+                log("[clips] recorder stopped, restarting in 3s")
+                self.stop.wait(3)
+
+    def shutdown(self) -> None:
+        self.stop.set()
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def segments(self) -> list[tuple[float, Path]]:
+        out = []
+        for p in self.dir.glob("seg_*.ts"):
+            try:
+                out.append((time.mktime(time.strptime(p.stem[4:], "%Y%m%d-%H%M%S")), p))
+            except ValueError:
+                p.unlink(missing_ok=True)
+        return sorted(out)
+
+    def prune(self, keep_after: float) -> None:
+        segs = self.segments()
+        for start, p in segs[:-2]:  # never touch the chunk being written
+            if start < keep_after:
+                p.unlink(missing_ok=True)
+
+
+@dataclass
+class Incident:
+    stem: str  # same name as its snapshot, so the dashboard can pair them
+    what: str
+    start: float  # wall clock
+    last_seen: float
+    end: float = 0.0
+
+
+class IncidentRecorder:
+    """An incident starts when a Person/Pet is in a zone and lasts until none
+    has been seen for post_seconds. Its clip covers pre_seconds before the
+    start through the end. Clips are capped at max_storage_gb in total; the
+    oldest videos go first, their snapshots stay."""
+
+    def __init__(self, rcfg: dict, clips_dir: Path, segs: SegmentRecorder):
+        self.pre = float(rcfg.get("pre_seconds", 5))
+        self.post = float(rcfg.get("post_seconds", 3))
+        self.max_len = float(rcfg.get("max_clip_seconds", 600))
+        self.max_bytes = float(rcfg.get("max_storage_gb", 50)) * 1024 ** 3
+        self.dir = clips_dir
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.segs = segs
+        self.active: Incident | None = None
+        self.pending: list[Incident] = []
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clips")
+
+    def start(self, stem: str, what: str, now: float) -> None:
+        self.active = Incident(stem, what, now, now)
+        log(f"[clips] recording incident {stem}")
+
+    def tick(self, seen: bool, now: float) -> bool:
+        """Call every detection pass. Returns True while an incident is open."""
+        inc = self.active
+        if inc:
+            if seen:
+                inc.last_seen = now
+            if now - inc.last_seen > self.post or now - inc.start > self.max_len:
+                inc.end = min(now, inc.last_seen + self.post)
+                self.pending.append(inc)
+                self.active = None
+        # Finalize once the chunk containing the end has been closed by ffmpeg
+        # (a newer chunk exists), or give up waiting after 30s.
+        segs = self.segs.segments()
+        newest = segs[-1][0] if segs else 0.0
+        for p in list(self.pending):
+            if newest > p.end or now - p.end > 30:
+                self.pending.remove(p)
+                wanted = [path for i, (s, path) in enumerate(segs)
+                          if s <= p.end and (segs[i + 1][0] if i + 1 < len(segs) else now) > p.start - self.pre]
+                if newest > p.end:  # drop the still-open chunk
+                    wanted = [w for w in wanted if w != segs[-1][1]]
+                self.worker.submit(self._build, p, wanted)
+        oldest_needed = min([i.start - self.pre - 2 * SEGMENT_SECONDS for i in [self.active, *self.pending] if i]
+                            + [now - 30])
+        self.segs.prune(oldest_needed)
+        return self.active is not None
+
+    def _build(self, inc: Incident, chunks: list[Path]) -> None:
+        try:
+            chunks = [c for c in chunks if c.is_file()]
+            if not chunks:
+                log(f"[clips] no video for {inc.stem} (recorder was down)")
+                return
+            out = self.dir / f"{inc.stem}.mp4"
+            listing = self.dir / f".{inc.stem}.txt"
+            listing.write_text("".join(f"file '{c}'\n" for c in chunks))
+            r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+                                "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(out)],
+                               capture_output=True, timeout=300)
+            listing.unlink(missing_ok=True)
+            if r.returncode != 0:
+                log(f"[clips] building {out.name} failed: {r.stderr.decode()[-300:]}")
+                return
+            try:
+                probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                        "-of", "csv=p=0", str(out)], capture_output=True, text=True, timeout=30)
+                duration = round(float(probe.stdout.strip()))
+            except (ValueError, subprocess.SubprocessError):
+                duration = len(chunks) * SEGMENT_SECONDS
+            (self.dir / f"{inc.stem}.json").write_text(json.dumps(
+                {"duration": duration, "start": inc.start, "end": inc.end, "what": inc.what}))
+            log(f"[clips] saved {out.name} (~{duration}s, {out.stat().st_size / 1e6:.1f} MB)")
+            self._enforce_cap()
+        except Exception as e:
+            log(f"[clips] error building clip: {e!r}")
+
+    def _enforce_cap(self) -> None:
+        clips = sorted(self.dir.glob("*.mp4"), key=lambda p: p.name)  # names start with the date
+        total = sum(p.stat().st_size for p in clips)
+        while clips and total > self.max_bytes:
+            old = clips.pop(0)
+            total -= old.stat().st_size
+            old.unlink(missing_ok=True)
+            (self.dir / f"{old.stem}.json").unlink(missing_ok=True)
+            log(f"[clips] storage cap reached, deleted oldest video {old.name} (picture kept)")
+
+    def usage(self) -> dict:
+        used = sum(p.stat().st_size for p in self.dir.glob("*.mp4"))
+        return {"used_gb": round(used / 1024 ** 3, 2), "cap_gb": round(self.max_bytes / 1024 ** 3, 1)}
+
+
+# ---------------------------------------------------------------------------
+# Detection + zone assignment
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class Detection:
+    category: str  # "Person" / "Pet" / "Vehicle"
+    conf: float
+    box: tuple  # pixel x1,y1,x2,y2
+    zone: dict | None = None
+
+
+def detect(model: YOLO, frame: np.ndarray, cfg: dict) -> list[Detection]:
+    det_cfg = cfg["detection"]
+    class_to_cat = {c: cat for cat, classes in det_cfg["categories"].items() for c in classes}
+    for c in det_cfg.get("vehicle_classes", []):
+        class_to_cat[c] = "Vehicle"
+    min_car_w = cfg.get("parking", {}).get("min_box_width_fraction", 0.0)
+
+    h, w = frame.shape[:2]
+    result = model.predict(frame, verbose=False, conf=det_cfg["confidence"])[0]
+    out = []
+    for box in result.boxes:
+        cat = class_to_cat.get(model.names[int(box.cls[0])])
+        if cat is None:
+            continue
+        x1, y1, x2, y2 = (float(v) for v in box.xyxy[0])
+        # People/pets: feet point (where they meet the ground the zones were
+        # drawn on). Vehicles: box center, because the parking zone was drawn
+        # around car bodies; feet would catch cars parked across the street.
+        if cat == "Vehicle":
+            fx, fy = (x1 + x2) / 2 / w, (y1 + y2) / 2 / h
+        else:
+            fx, fy = (x1 + x2) / 2 / w, y2 / h
+        zone = None
+        for z in cfg["zones"]:
+            if (z["type"] == "parking") != (cat == "Vehicle"):
+                continue
+            # far-away cars across the street are small; never count those as parked here
+            if z["type"] == "parking" and (x2 - x1) / w < min_car_w:
+                continue
+            if point_in_polygon(fx, fy, z["polygon"]):
+                zone = z
+                break
+        out.append(Detection(cat, float(box.conf[0]), (x1, y1, x2, y2), zone))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Parking: track stationary cars and identify brand
+# ---------------------------------------------------------------------------
+
+PROMPTS = [
+    "a photo of a {} car.",
+    "a {} parked on a street.",
+    "a side view of a {} vehicle.",
+    "a {} sedan or SUV.",
+    "a blurry photo of a {}.",
+]
+
+
+class BrandClassifier:
+    """CLIP zero-shot over car brands, averaging several prompt phrasings."""
+
+    def __init__(self, model_name: str, brands: list[str]):
+        import torch
+        from transformers import CLIPModel, CLIPProcessor
+
+        self.torch = torch
+        self.brands = brands
+        self.model = CLIPModel.from_pretrained(model_name).eval()
+        self.processor = CLIPProcessor.from_pretrained(model_name)
+        with torch.no_grad():
+            feats = []
+            for b in brands:
+                t = self.processor(text=[p.format(b) for p in PROMPTS], return_tensors="pt", padding=True)
+                f = self.model.get_text_features(**t)
+                f = (f / f.norm(dim=-1, keepdim=True)).mean(0)
+                feats.append(f / f.norm())
+            self.text_feats = torch.stack(feats)
+
+    def rank(self, crop_bgr: np.ndarray) -> list[tuple[str, float]]:
+        rgb = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2RGB)
+        with self.torch.no_grad():
+            img = self.processor(images=rgb, return_tensors="pt")
+            f = self.model.get_image_features(**img)
+            f = f / f.norm(dim=-1, keepdim=True)
+            probs = (100.0 * f @ self.text_feats.T).softmax(dim=-1)[0]
+        order = probs.argsort(descending=True).tolist()
+        return [(self.brands[i], float(probs[i])) for i in order]
+
+
+@dataclass
+class CarTrack:
+    box: tuple
+    anchor: tuple  # box center when this "stationary period" began
+    since: float  # when the car became stationary at the anchor
+    last_seen: float
+    id: int = 0
+    first_seen: float = 0.0
+    status: str = "arriving"  # arriving -> identifying -> identified
+    brand: str = ""
+    brand_conf: float = 0.0
+    top3: list = field(default_factory=list)
+
+
+class ParkingWatcher:
+    def __init__(self, pcfg: dict):
+        self.cfg = pcfg
+        self.tracks: list[CarTrack] = []
+        self._clf: BrandClassifier | None = None
+        self._clf_lock = threading.Lock()
+        self._next_id = 1
+
+    def classifier(self) -> BrandClassifier:
+        with self._clf_lock:
+            if self._clf is None:
+                log(f"loading brand classifier {self.cfg['clip_model']} ...")
+                self._clf = BrandClassifier(self.cfg["clip_model"], self.cfg["brands"])
+                log("brand classifier ready")
+            return self._clf
+
+    def ranked(self, frame: np.ndarray, box: tuple) -> list[tuple[str, float]]:
+        h, w = frame.shape[:2]
+        x1, y1, x2, y2 = box
+        pad_x, pad_y = (x2 - x1) * 0.05, (y2 - y1) * 0.05
+        crop = frame[
+            max(0, int(y1 - pad_y)) : min(h, int(y2 + pad_y)),
+            max(0, int(x1 - pad_x)) : min(w, int(x2 + pad_x)),
+        ]
+        return self.classifier().rank(crop)
+
+    def identify(self, frame: np.ndarray, box: tuple) -> tuple[str, float, list]:
+        ranked = self.ranked(frame, box)
+        brand, conf = ranked[0]
+        if conf < self.cfg["brand_min_confidence"]:
+            brand = "Unknown"
+        return brand, conf, ranked[:3]
+
+    def update(self, frame: np.ndarray, cars: list[Detection], now: float) -> list[CarTrack]:
+        """Match this frame's cars to tracks. Returns tracks that just crossed
+        the stationary threshold (caller identifies them)."""
+        drift_px = self.cfg["max_drift_fraction"] * frame.shape[1]
+        unmatched = list(cars)
+        for t in self.tracks:
+            best = max(unmatched, key=lambda d: iou(t.box, d.box), default=None)
+            if best is None or iou(t.box, best.box) < 0.3:
+                continue
+            unmatched.remove(best)
+            t.box, t.last_seen = best.box, now
+            cx, cy = (best.box[0] + best.box[2]) / 2, (best.box[1] + best.box[3]) / 2
+            if abs(cx - t.anchor[0]) > drift_px or abs(cy - t.anchor[1]) > drift_px:
+                t.anchor, t.since, t.status, t.brand = (cx, cy), now, "arriving", ""  # still moving
+        for d in unmatched:
+            cx, cy = (d.box[0] + d.box[2]) / 2, (d.box[1] + d.box[3]) / 2
+            self.tracks.append(CarTrack(d.box, (cx, cy), now, now, id=self._next_id, first_seen=now))
+            self._next_id += 1
+        self.tracks = [t for t in self.tracks if now - t.last_seen <= self.cfg["forget_after_seconds"]]
+
+        ready = []
+        for t in self.tracks:
+            if t.status == "arriving" and t.last_seen == now and now - t.since >= self.cfg["stationary_seconds"]:
+                t.status = "identifying"
+                ready.append(t)
+        return ready
+
+    def track_for(self, box: tuple) -> CarTrack | None:
+        return next((t for t in self.tracks if t.box == box), None)
+
+
+# ---------------------------------------------------------------------------
+# Notification channels
+# ---------------------------------------------------------------------------
+
+_TN_CHECKED = False
+
+
+def send_mac_notification(
+    mac_cfg: dict, title: str, subtitle: str, message: str, view_url: str, image: Path | None = None
+) -> None:
+    """Small Notification Center banner; clicking it opens view_url.
+    Requires System Settings → Notifications → terminal-notifier → Allow ON."""
+    global _TN_CHECKED
+    if not _TN_CHECKED:
+        _TN_CHECKED = True
+        if shutil.which("terminal-notifier") is None:
+            log("[mac] terminal-notifier not found on PATH (brew install terminal-notifier)")
+    picture = ["-contentImage", str(image)] if image else []
+    try:
+        subprocess.run(
+            [
+                "terminal-notifier",
+                "-title", title,
+                "-subtitle", subtitle,
+                "-message", message,
+                "-execute", f"/usr/bin/open '{view_url}'",
+                "-sound", mac_cfg.get("sound", "Glass"),
+                *picture,
+            ],
+            timeout=10,
+            check=False,
+        )
+        log(f"[mac] notified: {title} / {subtitle} -> {message!r}")
+    except Exception as e:
+        log(f"[mac] notification failed: {e}")
+
+
+def _header_safe(s: str) -> str:
+    """HTTP headers are latin-1 only; replace anything outside that range."""
+    return s.encode("latin-1", errors="replace").decode("latin-1")
+
+
+def send_ntfy_notification(
+    ntfy_cfg: dict, title: str, message: str, tag: str, view_url: str, jpeg_bytes: bytes
+) -> None:
+    url = f"{ntfy_cfg['server'].rstrip('/')}/{ntfy_cfg['topic']}"
+    headers = {
+        "Title": _header_safe(title),
+        "Message": _header_safe(message),
+        "Tags": tag,
+        "Filename": "snapshot.jpg",
+        "Click": view_url,
+        "Priority": "default",
+    }
+    try:
+        r = requests.post(url, data=jpeg_bytes, headers=headers, timeout=20)
+        if r.ok:
+            log(f"[ntfy] accepted by server: {title} -> {message!r}")
+            return
+        # e.g. attachment quota used up: still deliver the alert, without the picture
+        log(f"[ntfy] rejected with picture: HTTP {r.status_code} {r.text[:200]}")
+        headers.pop("Filename")
+        headers.pop("Message")
+        r = requests.post(url, data=message.encode(), headers=headers, timeout=20)
+        log(f"[ntfy] text-only retry: HTTP {r.status_code}")
+    except Exception as e:
+        log(f"[ntfy] notification failed: {e}")
+
+
+TAGS = {"Person": "bust_in_silhouette", "Pet": "dog", "Vehicle": "red_car"}
+
+# On the internal disk so the notification app can read it (project is on a USB drive).
+ALERT_IMAGE_DIR = Path.home() / "Library" / "Caches" / "walkway-watch"
+
+
+def alert_image_file(jpeg_bytes: bytes) -> Path | None:
+    try:
+        ALERT_IMAGE_DIR.mkdir(parents=True, exist_ok=True)
+        for old in sorted(ALERT_IMAGE_DIR.glob("*.jpg"))[:-20]:
+            old.unlink(missing_ok=True)
+        path = ALERT_IMAGE_DIR / f"{time.time_ns()}.jpg"
+        path.write_bytes(jpeg_bytes)
+        return path
+    except OSError as e:
+        log(f"could not write alert image: {e}")
+        return None
+
+
+def crop_to_subject(img: np.ndarray, box: tuple, max_width: int = 1280) -> np.ndarray:
+    """Zoom in on the detection, keeping some surroundings for context."""
+    h, w = img.shape[:2]
+    x1, y1, x2, y2 = box
+    ch = min(h, max((y2 - y1) * 1.8, 480))
+    cw = min(w, max((x2 - x1) * 1.8, ch * 4 / 3))
+    left = int(min(max((x1 + x2) / 2 - cw / 2, 0), w - cw))
+    top = int(min(max((y1 + y2) / 2 - ch / 2, 0), h - ch))
+    out = img[top : top + int(ch), left : left + int(cw)]
+    if out.shape[1] > max_width:
+        scale = max_width / out.shape[1]
+        out = cv2.resize(out, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return out
+
+
+def notify_all(cfg: dict, title: str, subtitle: str, message: str, tag: str, jpeg_bytes: bytes) -> None:
+    notify_cfg = cfg["notify"]
+    for channel in notify_cfg.get("channels", []):
+        if channel == "mac":
+            send_mac_notification(
+                notify_cfg["mac"], title, subtitle, message, cfg["_view_url"], alert_image_file(jpeg_bytes)
+            )
+        elif channel == "ntfy":
+            send_ntfy_notification(
+                notify_cfg["ntfy"], title, f"{subtitle} - {message}", tag, cfg["_remote_view_url"], jpeg_bytes
+            )
+        else:
+            log(f"unknown notify channel {channel!r}, skipping")
+
+
+# ---------------------------------------------------------------------------
+# Drawing (alert pictures + --annotate)
+# ---------------------------------------------------------------------------
+
+ZONE_COLORS = {"Walkway": (0, 0, 255), "Yard": (0, 200, 0), "Parking": (255, 160, 0)}
+
+
+def draw(frame: np.ndarray, cfg: dict, dets: list[Detection], highlight: tuple | None = None,
+         labels: dict | None = None) -> np.ndarray:
+    img = frame.copy()
+    h, w = img.shape[:2]
+    for z in cfg["zones"]:
+        pts = np.array([[int(x * w), int(y * h)] for x, y in z["polygon"]], np.int32)
+        cv2.polylines(img, [pts], True, ZONE_COLORS.get(z["label"], (200, 200, 200)), 3)
+    for d in dets:
+        color = (0, 255, 255) if d.box == highlight else (255, 255, 255)
+        x1, y1, x2, y2 = (int(v) for v in d.box)
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, 3)
+        text = (labels or {}).get(d.box) or f"{d.category} {d.conf:.0%}"
+        where = d.zone["label"] if d.zone else "no zone"
+        cv2.putText(img, f"{text} [{where}]", (x1, max(20, y1 - 8)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, color, 2, cv2.LINE_AA)
+    return img
+
+
+def to_jpeg(img: np.ndarray, quality: int = 85) -> bytes:
+    ok, buf = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return buf.tobytes() if ok else b""
+
+
+# ---------------------------------------------------------------------------
+# Shared state between the watcher and the dashboard
+# ---------------------------------------------------------------------------
+
+
+class SystemState:
+    def __init__(self, default_armed: bool):
+        self.lock = threading.Lock()
+        self.armed = default_armed
+        try:
+            self.armed = bool(json.loads(STATE_FILE.read_text())["armed"])
+        except (OSError, ValueError, KeyError):
+            pass
+        self.snapshot: dict = {"detections": [], "frame": [0, 0], "updated": 0}
+
+    def set_armed(self, armed: bool) -> None:
+        with self.lock:
+            self.armed = armed
+            STATE_FILE.write_text(json.dumps({"armed": armed}))
+        log(f"system {'ARMED' if armed else 'DISARMED'}")
+
+
+# ---------------------------------------------------------------------------
+# Dashboard HTTP server (localhost only)
+# ---------------------------------------------------------------------------
+
+
+CLIP_NAME = re.compile(r"^\d{8}-\d{6}_[a-z0-9_.-]+\.mp4$")
+
+
+def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: SnapshotStore,
+                 incidents: IncidentRecorder | None):
+    port = cfg["dashboard"]["port"]
+    allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
+    zones_public = [{"name": z["name"], "label": z["label"], "type": z["type"], "polygon": z["polygon"]}
+                    for z in cfg["zones"]]
+    jpeg_cache = {"seq": -1, "bytes": b""}
+    jpeg_lock = threading.Lock()
+
+    def current_jpeg() -> tuple[bytes, int]:
+        frame, seq = grabber.latest()
+        with jpeg_lock:
+            if seq != jpeg_cache["seq"] and frame is not None:
+                small = cv2.resize(frame, (1280, int(1280 * frame.shape[0] / frame.shape[1])),
+                                   interpolation=cv2.INTER_AREA)
+                jpeg_cache.update(seq=seq, bytes=to_jpeg(small, 80))
+            return jpeg_cache["bytes"], jpeg_cache["seq"]
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):  # keep the log file quiet
+            pass
+
+        def _host_ok(self) -> bool:
+            # Blocks DNS-rebinding: a web page can't reach us under another name.
+            return self.headers.get("Host", "") in allowed_hosts
+
+        def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra or {}).items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _json(self, obj, code: int = 200) -> None:
+            self._send(code, json.dumps(obj).encode(), "application/json")
+
+        def do_GET(self):
+            if not self._host_ok():
+                return self._send(403, b"forbidden", "text/plain")
+            path = urlsplit(self.path).path
+            if path in ("/", "/index.html"):
+                return self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/api/state":
+                with state.lock:
+                    snap = dict(state.snapshot, armed=state.armed)
+                snap.update(online=grabber.online, zones=zones_public, now=time.time(),
+                            recording=bool(incidents and incidents.active),
+                            storage=incidents.usage() if incidents else None)
+                return self._json(snap)
+            if path == "/api/events":
+                active = incidents.active.stem if incidents and incidents.active else None
+                pending = {p.stem for p in incidents.pending} if incidents else set()
+                events = store.recent(30, recording_stem=active)
+                for e in events:
+                    if e["file"][:-4] in pending:
+                        e["recording"] = True
+                return self._json(events)
+            if path.startswith("/clips/") and incidents:
+                name = unquote(path[len("/clips/"):])
+                f = incidents.dir / name
+                if not CLIP_NAME.match(name) or not f.is_file():
+                    return self._send(404, b"not found", "text/plain")
+                return self._file_range(f, "video/mp4")
+            if path.startswith("/snapshots/"):
+                name = unquote(path[len("/snapshots/"):])
+                f = store.dir / name
+                if not SnapshotStore.NAME.match(name) or not f.is_file():
+                    return self._send(404, b"not found", "text/plain")
+                return self._send(200, f.read_bytes(), "image/jpeg")
+            if path == "/frame.jpg":
+                data, _ = current_jpeg()
+                return self._send(200 if data else 503, data or b"no frame yet", "image/jpeg")
+            if path == "/video.mjpg":
+                return self._mjpeg()
+            return self._send(404, b"not found", "text/plain")
+
+        def _file_range(self, f: Path, ctype: str):
+            """Safari/WebKit only plays video when byte ranges are supported."""
+            size = f.stat().st_size
+            start, end = 0, size - 1
+            m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range", ""))
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+                else:  # suffix range: last N bytes
+                    start = max(0, size - int(m.group(2)))
+                if start > end or start >= size:
+                    return self._send(416, b"", "text/plain", {"Content-Range": f"bytes */{size}"})
+            length = end - start + 1
+            self.send_response(206 if m and (m.group(1) or m.group(2)) else 200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(length))
+            if m and (m.group(1) or m.group(2)):
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.end_headers()
+            try:
+                with open(f, "rb") as fh:
+                    fh.seek(start)
+                    left = length
+                    while left > 0:
+                        chunk = fh.read(min(1 << 20, left))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+
+        def _mjpeg(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            last = -1
+            try:
+                while True:
+                    data, seq = current_jpeg()
+                    if seq == last or not data:
+                        time.sleep(0.05)
+                        continue
+                    last = seq
+                    self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: "
+                                     + str(len(data)).encode() + b"\r\n\r\n" + data + b"\r\n")
+                    time.sleep(0.1)  # ~10 fps is plenty for viewing
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            self.close_connection = True
+
+        def do_POST(self):
+            # Host check + a custom header: a cross-site page can't send that
+            # header without a CORS preflight, which we never approve.
+            if not self._host_ok() or self.headers.get("X-Front-Door") != "1":
+                return self._send(403, b"forbidden", "text/plain")
+            if urlsplit(self.path).path != "/api/arm":
+                return self._send(404, b"not found", "text/plain")
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                armed = json.loads(self.rfile.read(min(n, 1024)) or b"{}")["armed"]
+                if not isinstance(armed, bool):
+                    raise ValueError
+            except (ValueError, KeyError):
+                return self._json({"error": "send {\"armed\": true|false}"}, 400)
+            state.set_armed(armed)
+            return self._json({"armed": armed})
+
+    return Handler
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def one_shot(cfg: dict, model: YOLO, args) -> None:
+    parking = ParkingWatcher(cfg["parking"])
+    frame = fetch_frame(cfg["_snapshot_url"])
+    if frame is None:
+        sys.exit("could not fetch a frame")
+    dets = detect(model, frame, cfg)
+    labels = {}
+    for d in dets:
+        where = d.zone["name"] if d.zone else "-"
+        extra = ""
+        if d.zone and d.zone["type"] == "parking":
+            brand, conf, top = parking.identify(frame, d.box)
+            labels[d.box] = f"{brand} {conf:.0%}"
+            extra = "  brands: " + ", ".join(f"{b} {c:.0%}" for b, c in top)
+        log(f"{d.category:7s} {d.conf:4.0%}  zone={where}{extra}")
+    if not dets:
+        log("no detections")
+    if args.annotate:
+        cv2.imwrite(args.annotate, draw(frame, cfg, dets, labels=labels))
+        log(f"wrote {args.annotate}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--config", default=str(HERE / "config.yaml"))
+    parser.add_argument("--once", action="store_true", help="single pass, print and exit")
+    parser.add_argument("--annotate", metavar="OUT.jpg", help="single pass, save annotated frame, exit")
+    parser.add_argument("--test-notify", action="store_true", help="one test notification per channel")
+    args = parser.parse_args()
+
+    cfg = load_config(Path(args.config))
+    det_cfg = cfg["detection"]
+
+    if args.test_notify:
+        img = fetch_frame(cfg["_snapshot_url"])
+        if img is None:
+            img = np.zeros((360, 640, 3), dtype=np.uint8)
+        img = cv2.resize(img, (1280, 720))
+        notify_all(cfg, "Walkway watch test", "Test alert", "Click to open the dashboard",
+                   "white_check_mark", to_jpeg(img))
+        return
+
+    log(f"loading model {det_cfg['model']} ...")
+    model = YOLO(det_cfg["model"])
+    log("model ready")
+
+    if args.once or args.annotate:
+        return one_shot(cfg, model, args)
+
+    store = SnapshotStore(HERE / cfg["snapshots"]["save_dir"], cfg["snapshots"]["keep_last"])
+    state = SystemState(cfg.get("armed_by_default", True))
+    grabber = FrameGrabber(cfg["_rtsp_url"])
+    grabber.start()
+
+    rcfg = cfg.get("recording") or {}
+    segs, incidents = None, None
+    if rcfg.get("enabled", True):
+        clips_dir = HERE / rcfg.get("save_dir", "clips")
+        segs = SegmentRecorder(cfg["_rtsp_url"], clips_dir / ".buffer")
+        segs.start()
+        incidents = IncidentRecorder(rcfg, clips_dir, segs)
+        store.clips_dir = clips_dir
+        log(f"[clips] incident clips on: {incidents.pre:g}s before, {incidents.post:g}s after, "
+            f"cap {rcfg.get('max_storage_gb', 50)} GB in {clips_dir}")
+
+    server = ThreadingHTTPServer(("127.0.0.1", cfg["dashboard"]["port"]),
+                                 make_handler(cfg, state, grabber, store, incidents))
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True, name="dashboard").start()
+    log(f"dashboard on {cfg['_view_url']}")
+
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+
+    has_parking = any(z["type"] == "parking" for z in cfg["zones"])
+    parking = ParkingWatcher(cfg["parking"])
+    brand_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="brand")
+    if has_parking:
+        brand_worker.submit(parking.classifier)  # warm up in the background
+
+    def identify_and_alert(track: CarTrack, frame: np.ndarray, dets: list[Detection]) -> None:
+        try:
+            brand, conf, top3 = parking.identify(frame, track.box)
+        except Exception as e:
+            log(f"brand identification failed: {e}")
+            brand, conf, top3 = "Unknown", 0.0, []
+        track.brand, track.brand_conf, track.top3, track.status = brand, conf, top3, "identified"
+        log(f"parked car #{track.id}: {brand} {conf:.0%} (top: {top3})")
+        # A car already parked when the watcher (re)starts isn't news.
+        if not state.armed or track.first_seen - started < startup_grace:
+            return
+        label = f"{brand} {conf:.0%}" if brand != "Unknown" else f"Unknown (best {top3[0][0]} {conf:.0%})" if top3 else "Unknown"
+        jpeg = to_jpeg(crop_to_subject(draw(frame, cfg, dets, highlight=track.box,
+                                            labels={track.box: label}), track.box))
+        store.save(jpeg, f"parking_{brand}".lower().replace(" ", "-"))
+        message = f"{conf:.0%} confidence" if brand != "Unknown" else f"best guess {conf:.0%}"
+        notify_all(cfg, "Parking", f"Car parked: {brand}", message, TAGS["Vehicle"], jpeg)
+
+    started, startup_grace = time.monotonic(), 30.0
+    last_notified: dict[tuple, float] = {}
+    cooldown = det_cfg["cooldown_seconds"]
+    poll = det_cfg["poll_interval_seconds"]
+    log(f"watching {cfg['_rtsp_url']}, zones={[z['name'] for z in cfg['zones']]}, "
+        f"every {poll}s, channels={cfg['notify']['channels']}, armed={state.armed}")
+
+    last_seq = -1
+    while not stop.is_set():
+        loop_start = time.monotonic()
+        frame, seq = grabber.latest()
+        if frame is not None and seq != last_seq:
+            last_seq = seq
+            now = time.monotonic()
+            dets = detect(model, frame, cfg)
+
+            # Parking first, so the dashboard can show each car's status.
+            cars = [d for d in dets if d.zone and d.zone["type"] == "parking"]
+            for track in parking.update(frame, cars, now):
+                brand_worker.submit(identify_and_alert, track, frame.copy(), list(dets))
+
+            h, w = frame.shape[:2]
+            public = []
+            for d in dets:
+                item = {"category": d.category, "conf": round(d.conf, 3),
+                        "box": [d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h],
+                        "zone": d.zone["label"] if d.zone else None}
+                t = parking.track_for(d.box) if d.category == "Vehicle" else None
+                if t:
+                    item["parking"] = {"status": t.status, "brand": t.brand, "brand_conf": round(t.brand_conf, 3),
+                                       "parked_seconds": int(now - t.since)}
+                public.append(item)
+            with state.lock:
+                state.snapshot = {"detections": public, "frame": [w, h], "updated": time.time()}
+                armed = state.armed
+
+            # Presence zones: best Person/Pet per zone label.
+            best: dict[tuple, Detection] = {}
+            if armed:
+                for d in dets:
+                    if d.zone and d.zone["type"] == "presence":
+                        key = (d.zone["label"], d.category)
+                        if key not in best or d.conf > best[key].conf:
+                            best[key] = d
+            pictures: dict[tuple, bytes] = {}
+
+            def picture(key: tuple) -> bytes:
+                if key not in pictures:
+                    pictures[key] = to_jpeg(crop_to_subject(draw(frame, cfg, dets, highlight=best[key].box),
+                                                            best[key].box))
+                return pictures[key]
+
+            # One saved picture (+ clip) per incident, however long it lasts.
+            if best and incidents and incidents.active is None:
+                key = max(best, key=lambda k: best[k].conf)
+                snap_path = store.save(picture(key), f"{key[0]}_{key[1]}".lower())
+                incidents.start(snap_path.stem, f"{key[0]} {key[1]}", time.time())
+            elif best and not incidents and any(
+                    now - last_notified.get(k, -1e18) >= cooldown for k in best):
+                key = max(best, key=lambda k: best[k].conf)
+                store.save(picture(key), f"{key[0]}_{key[1]}".lower())
+
+            # Alerts, with a cooldown per zone + Person/Pet.
+            for (label, category), d in best.items():
+                if now - last_notified.get((label, category), -1e18) < cooldown:
+                    continue
+                last_notified[(label, category)] = now
+                notify_all(cfg, label, f"{category} detected", f"{d.conf:.0%} confidence",
+                           TAGS.get(category, "warning"), picture((label, category)))
+            seen = bool(best)
+        else:
+            seen = False  # no new frame: the incident ends post_seconds after it was last seen
+
+        if incidents:
+            try:
+                incidents.tick(seen, time.time())
+            except Exception as e:
+                log(f"[clips] tick error: {e!r}")
+
+        stop.wait(max(0.0, poll - (time.monotonic() - loop_start)))
+
+    if segs:
+        segs.shutdown()
+    grabber.stop.set()
+    server.shutdown()
+    brand_worker.shutdown(wait=False, cancel_futures=True)
+    log("stopped")
+
+
+if __name__ == "__main__":
+    main()
