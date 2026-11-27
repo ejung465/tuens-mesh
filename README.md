@@ -2,7 +2,7 @@
 
 **Map your security camera coverage — and find the blind spots — in minutes.**
 
-Setting up security cameras is easy. Knowing what they *can't* see is hard. Tuens Mesh lets you lay out a room, drop in your cameras, and instantly see the **field of view of each camera**, the **combined coverage mesh**, and — the whole point — the **blind spots** no camera covers. Upload a still from a real camera feed and AI estimates that camera's type, FOV, range, and mounting to pre-fill it for you.
+Setting up security cameras is easy. Knowing what they _can't_ see is hard. Tuens Mesh lets you lay out a room, drop in your cameras, and instantly see the **field of view of each camera**, the **combined coverage mesh**, and — the whole point — the **blind spots** no camera covers. Upload a still from a real camera feed and AI estimates that camera's type, FOV, range, and mounting to pre-fill it for you.
 
 ---
 
@@ -43,13 +43,16 @@ cp .env.example .env        # then set ANTHROPIC_API_KEY
 npm run dev:all             # web app + AI proxy together
 ```
 
-| Script            | What it does                                            |
-| ----------------- | ------------------------------------------------------- |
-| `npm run dev`     | Vite dev server (web app only)                          |
-| `npm run server`  | Express AI proxy on :8787 (needs `ANTHROPIC_API_KEY`)   |
-| `npm run dev:all` | Both, concurrently                                      |
-| `npm run build`   | Type-check + production build to `dist/`                |
-| `npm test`        | Run the engine unit tests (Vitest)                      |
+| Script              | What it does                                          |
+| ------------------- | ----------------------------------------------------- |
+| `npm run dev`       | Vite dev server (web app only)                        |
+| `npm run server`    | Express AI proxy on :8787 (needs `ANTHROPIC_API_KEY`) |
+| `npm run dev:all`   | Both, concurrently                                    |
+| `npm run build`     | Type-check + production build to `dist/`              |
+| `npm start`         | Run the production server (serves `dist/` + `/api`)   |
+| `npm test`          | Run the engine unit tests (Vitest)                    |
+| `npm run lint`      | ESLint                                                |
+| `npm run format`    | Prettier (write)                                      |
 | `npm run typecheck` | Type-check without emitting                           |
 
 ### AI feature & your API key
@@ -77,12 +80,29 @@ src/
   components/ui/ # shadcn/ui primitives
   hooks/         # useCoverage, useKeyboard
   lib/           # cn(), svg path helpers, formatting, API client
-server/          # Express AI proxy
+server/          # Express server (AI proxy + static hosting) + shared analyze.ts
+api/             # Vercel serverless function (shares server/analyze.ts)
+docs/            # ARCHITECTURE.md
 ```
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces fit together.
 
 ## Keyboard shortcuts
 
 `V` select · `C` add camera · `O` draw obstacle · `Del` remove selected · `Esc` deselect.
+
+## Deploy
+
+Three options — see [DEPLOY.md](DEPLOY.md) for details:
+
+- **Docker** — `docker compose up --build` → single container serving the SPA + `/api` on :8787.
+- **Vercel** — import the repo (Vite preset auto-detected); the AI runs as a serverless function. Add `ANTHROPIC_API_KEY` in project settings.
+- **Static** — host `dist/` anywhere (AI disabled, everything else works).
+
+## Install as an app (PWA)
+
+The production build ships a service worker + web manifest, so Tuens Mesh is
+installable and works offline after first load.
 
 ---
 
@@ -95,4 +115,11 @@ server/          # Express AI proxy
 
 ## Status
 
-🚧 Early but functional. The coverage engine, floor-plan editor, and AI analysis all work today.
+**1.0** — distribution-ready. The coverage engine, floor-plan editor, AI
+analysis, responsive/PWA shell, and CI/deploy pipeline are all in place. Live AR
+capture is the next major milestone (see Roadmap).
+
+## License
+
+[MIT](LICENSE) © 2026 ejung465. _(Permissive default — swap to a proprietary
+license before commercial release if you'd rather not allow reuse.)_

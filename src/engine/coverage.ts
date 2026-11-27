@@ -77,10 +77,41 @@ const multiArea = (polys: PolygonWithHoles[]): number =>
 
 /* --------------------------------- helpers --------------------------------- */
 
+/*
+ * polygon-clipping can throw on degenerate / self-intersecting input (e.g. a
+ * camera dragged on top of a wall). These wrappers degrade gracefully instead
+ * of crashing the render — coverage analysis is best-effort, never fatal.
+ */
 function safeUnion(geoms: PCGeom[]): PCMulti {
   if (geoms.length === 0) return [];
   const [first, ...rest] = geoms;
-  return polygonClipping.union(first, ...rest);
+  try {
+    return polygonClipping.union(first, ...rest);
+  } catch {
+    return [];
+  }
+}
+
+function safeIntersection(a: PCGeom, b: PCGeom): PCMulti {
+  try {
+    return polygonClipping.intersection(a, b);
+  } catch {
+    return [];
+  }
+}
+
+function safeDifference(
+  subject: PCMulti,
+  clip: PCMulti,
+  fallback: PCMulti,
+): PCMulti {
+  if (!subject.length) return [];
+  if (!clip.length) return subject;
+  try {
+    return polygonClipping.difference(subject, clip);
+  } catch {
+    return fallback;
+  }
 }
 
 /** Collect every sight-blocking segment: room walls + obstacle edges. */
@@ -99,9 +130,14 @@ export function computeCoverage(scene: Scene): CoverageResult {
     .map((o) => toPCPolygon(o.points));
 
   // Navigable floor = room minus obstacles.
-  const interiorMP: PCMulti = obstaclePolys.length
-    ? polygonClipping.difference(roomPoly, ...obstaclePolys)
-    : [roomPoly];
+  let interiorMP: PCMulti = [roomPoly];
+  if (obstaclePolys.length) {
+    try {
+      interiorMP = polygonClipping.difference(roomPoly, ...obstaclePolys);
+    } catch {
+      interiorMP = [roomPoly]; // ignore obstacles if the boolean op fails
+    }
+  }
 
   const segments = sceneSegments(scene);
   const activeCameras = scene.cameras.filter((c) => c.enabled);
@@ -119,28 +155,24 @@ export function computeCoverage(scene: Scene): CoverageResult {
   const coverageRaw = safeUnion(camPolys);
   const coverageMP: PCMulti =
     coverageRaw.length && interiorMP.length
-      ? polygonClipping.intersection(coverageRaw, interiorMP)
+      ? safeIntersection(coverageRaw, interiorMP)
       : [];
 
   // Blind spots = interior minus coverage.
-  const blindMP: PCMulti = interiorMP.length
-    ? coverageMP.length
-      ? polygonClipping.difference(interiorMP, coverageMP)
-      : interiorMP
-    : [];
+  const blindMP: PCMulti = safeDifference(interiorMP, coverageMP, interiorMP);
 
   // Redundancy = floor seen by 2+ cameras (union of pairwise intersections).
   const pairwise: PCMulti[] = [];
   for (let i = 0; i < camPolys.length; i++) {
     for (let j = i + 1; j < camPolys.length; j++) {
-      const inter = polygonClipping.intersection(camPolys[i], camPolys[j]);
+      const inter = safeIntersection(camPolys[i], camPolys[j]);
       if (inter.length) pairwise.push(inter);
     }
   }
   const redundantRaw = safeUnion(pairwise as PCGeom[]);
   const redundantMP: PCMulti =
     redundantRaw.length && interiorMP.length
-      ? polygonClipping.intersection(redundantRaw, interiorMP)
+      ? safeIntersection(redundantRaw, interiorMP)
       : [];
 
   const coverage = fromPCMulti(coverageMP);

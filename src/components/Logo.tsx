@@ -14,8 +14,19 @@ export function Logo({ className }: { className?: string }) {
         strokeLinejoin="round"
         opacity="0.55"
       />
-      <path d="M16 16 L27 9 M16 16 L5 9 M16 16 L16 29" stroke="hsl(142 71% 45%)" strokeWidth="1.2" opacity="0.4" />
-      <circle cx="16" cy="16" r="5.5" stroke="hsl(142 71% 50%)" strokeWidth="2" />
+      <path
+        d="M16 16 L27 9 M16 16 L5 9 M16 16 L16 29"
+        stroke="hsl(142 71% 45%)"
+        strokeWidth="1.2"
+        opacity="0.4"
+      />
+      <circle
+        cx="16"
+        cy="16"
+        r="5.5"
+        stroke="hsl(142 71% 50%)"
+        strokeWidth="2"
+      />
       <circle cx="16" cy="16" r="2" fill="hsl(142 71% 50%)" />
     </svg>
   );

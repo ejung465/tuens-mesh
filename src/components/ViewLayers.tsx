@@ -13,7 +13,11 @@ type LayerKey =
 const ROWS: { key: LayerKey; label: string; swatch?: string }[] = [
   { key: "showCoverage", label: "Coverage", swatch: "hsl(142 71% 45% / 0.6)" },
   { key: "showBlind", label: "Blind spots", swatch: "hsl(0 72% 51% / 0.6)" },
-  { key: "showRedundant", label: "Overlap (2+ cams)", swatch: "hsl(142 71% 55% / 0.7)" },
+  {
+    key: "showRedundant",
+    label: "Overlap (2+ cams)",
+    swatch: "hsl(142 71% 55% / 0.7)",
+  },
   { key: "showRanges", label: "Camera views" },
   { key: "showGrid", label: "Grid" },
   { key: "showLabels", label: "Labels" },
@@ -30,7 +34,10 @@ export function ViewLayers() {
       </h2>
       <div className="grid grid-cols-2 gap-x-3 gap-y-2 rounded-lg border border-border bg-secondary/30 p-2.5">
         {ROWS.map((row) => (
-          <div key={row.key} className="flex items-center justify-between gap-2">
+          <div
+            key={row.key}
+            className="flex items-center justify-between gap-2"
+          >
             <Label
               htmlFor={row.key}
               className="flex items-center gap-1.5 text-xs text-foreground cursor-pointer"

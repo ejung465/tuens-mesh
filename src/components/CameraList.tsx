@@ -50,7 +50,8 @@ export function CameraList({ coverage }: { coverage: CoverageResult }) {
         <div className="rounded-lg border border-dashed border-border px-3 py-6 text-center text-xs text-muted-foreground">
           No cameras yet.
           <br />
-          Click <span className="text-foreground">Add</span> then click inside the room.
+          Click <span className="text-foreground">Add</span> then click inside
+          the room.
         </div>
       ) : (
         <ul className="flex flex-col gap-1">
@@ -62,7 +63,12 @@ export function CameraList({ coverage }: { coverage: CoverageResult }) {
                   role="button"
                   tabIndex={0}
                   onClick={() => selectCamera(c.id)}
-                  onKeyDown={(e) => e.key === "Enter" && selectCamera(c.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      selectCamera(c.id);
+                    }
+                  }}
                   className={cn(
                     "group flex items-center gap-2.5 rounded-md border px-2.5 py-2 transition-colors cursor-pointer",
                     active
@@ -84,7 +90,9 @@ export function CameraList({ coverage }: { coverage: CoverageResult }) {
                     )}
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm font-medium">{c.label}</div>
+                    <div className="truncate text-sm font-medium">
+                      {c.label}
+                    </div>
                     <div className="font-mono text-[11px] text-muted-foreground">
                       {c.fov}° · {c.range} {unit}
                       {areaById.get(c.id) != null && c.enabled

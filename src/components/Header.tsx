@@ -27,21 +27,37 @@ export function Header({ coverage }: { coverage: CoverageResult }) {
       </div>
 
       <div className="flex items-center gap-2">
-        <Metric label="Coverage" value={`${pct}%`} className={toneText[tone]} icon={
-          tone === "good" ? <ShieldCheck className="h-3.5 w-3.5" /> : <TriangleAlert className="h-3.5 w-3.5" />
-        } />
+        <Metric
+          label="Coverage"
+          value={`${pct}%`}
+          className={toneText[tone]}
+          icon={
+            tone === "good" ? (
+              <ShieldCheck className="h-3.5 w-3.5" />
+            ) : (
+              <TriangleAlert className="h-3.5 w-3.5" />
+            )
+          }
+        />
         <div className="hidden h-8 w-px bg-border md:block" />
         <Metric
           label="Blind area"
           value={`${fmtArea(coverage.blindArea)} ${scene.unit}²`}
           className="text-muted-foreground"
+          wrapperClassName="hidden md:flex"
         />
         <Metric
           label="Blind zones"
           value={String(coverage.blindRegions.length)}
           className="text-muted-foreground"
+          wrapperClassName="hidden md:flex"
         />
-        <Metric label="Cameras" value={String(activeCams)} className="text-muted-foreground" />
+        <Metric
+          label="Cameras"
+          value={String(activeCams)}
+          className="text-muted-foreground"
+          wrapperClassName="hidden sm:flex"
+        />
 
         <span
           className={cn(
@@ -49,7 +65,11 @@ export function Header({ coverage }: { coverage: CoverageResult }) {
             toneBg[tone],
           )}
         >
-          {tone === "good" ? "Well covered" : tone === "warn" ? "Gaps present" : "Major gaps"}
+          {tone === "good"
+            ? "Well covered"
+            : tone === "warn"
+              ? "Gaps present"
+              : "Major gaps"}
         </span>
 
         <div className="ml-1">
@@ -64,19 +84,26 @@ function Metric({
   label,
   value,
   className,
+  wrapperClassName,
   icon,
 }: {
   label: string;
   value: string;
   className?: string;
+  wrapperClassName?: string;
   icon?: React.ReactNode;
 }) {
   return (
-    <div className="flex flex-col items-end">
+    <div className={cn("flex flex-col items-end", wrapperClassName)}>
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
         {label}
       </span>
-      <span className={cn("flex items-center gap-1 font-mono text-sm font-semibold tabular", className)}>
+      <span
+        className={cn(
+          "flex items-center gap-1 font-mono text-sm font-semibold tabular",
+          className,
+        )}
+      >
         {icon}
         {value}
       </span>

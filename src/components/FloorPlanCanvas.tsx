@@ -44,7 +44,8 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
   const wrapRef = React.useRef<HTMLDivElement>(null);
   const svgRef = React.useRef<SVGSVGElement>(null);
   const dragRef = React.useRef<Drag | null>(null);
-  const initRef = React.useRef(false);
+  // Once the user pans/zooms we stop auto-fitting and respect their view.
+  const touchedRef = React.useRef(false);
 
   const [size, setSize] = React.useState({ w: 0, h: 0 });
   const [vt, setVt] = React.useState<View | null>(null);
@@ -81,12 +82,10 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
     return () => ro.disconnect();
   }, []);
 
-  // First fit once we know the size.
+  // Fit to the room whenever the viewport changes — until the user takes over
+  // the view by panning/zooming (handles mobile, resize, and orientation).
   React.useEffect(() => {
-    if (!initRef.current && size.w > 0) {
-      initRef.current = true;
-      fit();
-    }
+    if (size.w > 0 && size.h > 0 && !touchedRef.current) fit();
   }, [size, fit]);
 
   const toWorld = React.useCallback(
@@ -126,7 +125,14 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
     // select tool on empty space → deselect + pan
     selectCamera(null);
     selectObstacle(null);
-    dragRef.current = { kind: "pan", sx: e.clientX, sy: e.clientY, tx: vt.tx, ty: vt.ty };
+    touchedRef.current = true;
+    dragRef.current = {
+      kind: "pan",
+      sx: e.clientX,
+      sy: e.clientY,
+      tx: vt.tx,
+      ty: vt.ty,
+    };
   };
 
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -136,10 +142,16 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
     if (!d || !vt) return;
     switch (d.kind) {
       case "pan":
-        setVt({ s: vt.s, tx: d.tx + (e.clientX - d.sx), ty: d.ty + (e.clientY - d.sy) });
+        setVt({
+          s: vt.s,
+          tx: d.tx + (e.clientX - d.sx),
+          ty: d.ty + (e.clientY - d.sy),
+        });
         break;
       case "camera":
-        updateCamera(d.id, { position: { x: w.x + d.off.x, y: w.y + d.off.y } });
+        updateCamera(d.id, {
+          position: { x: w.x + d.off.x, y: w.y + d.off.y },
+        });
         break;
       case "rotate": {
         const cam = scene.cameras.find((c) => c.id === d.id);
@@ -148,7 +160,8 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
             (Math.atan2(w.y - cam.position.y, w.x - cam.position.x) * 180) /
             Math.PI;
           if (e.shiftKey) deg = Math.round(deg / 15) * 15;
-          updateCamera(d.id, { direction: Math.round((deg + 360) % 360) });
+          // Normalize to [0, 359] so it stays within the Inspector slider range.
+          updateCamera(d.id, { direction: ((Math.round(deg) % 360) + 360) % 360 });
         }
         break;
       }
@@ -188,6 +201,7 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
     if (!vt) return;
     const rect = svgRef.current?.getBoundingClientRect();
     if (!rect) return;
+    touchedRef.current = true;
     const cx = e.clientX - rect.left;
     const cy = e.clientY - rect.top;
     const factor = Math.exp(-e.deltaY * 0.0015);
@@ -202,6 +216,7 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
 
   const zoomBy = (factor: number) => {
     if (!vt) return;
+    touchedRef.current = true;
     const cx = size.w / 2;
     const cy = size.h / 2;
     const ns = Math.max(MIN_S, Math.min(MAX_S, vt.s * factor));
@@ -216,7 +231,13 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
 
   const gridLines = React.useMemo(() => {
     const step = roomBounds.width > 45 || roomBounds.height > 45 ? 5 : 1;
-    const lines: { x1: number; y1: number; x2: number; y2: number; major: boolean }[] = [];
+    const lines: {
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      major: boolean;
+    }[] = [];
     const x0 = Math.floor(roomBounds.min.x);
     const x1 = Math.ceil(roomBounds.max.x);
     const y0 = Math.floor(roomBounds.min.y);
@@ -241,7 +262,10 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
         : "cursor-grab active:cursor-grabbing";
 
   return (
-    <div ref={wrapRef} className="relative h-full w-full overflow-hidden bg-background">
+    <div
+      ref={wrapRef}
+      className="relative h-full w-full overflow-hidden bg-background"
+    >
       <svg
         ref={svgRef}
         className={cn("h-full w-full touch-none select-none", cursorClass)}
@@ -265,7 +289,10 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
           <g transform={`translate(${vt.tx},${vt.ty}) scale(${vt.s})`}>
             {/* Floor + grid + coverage, all clipped to the room outline. */}
             <g clipPath="url(#roomClip)">
-              <polygon points={ringToPoints(scene.room)} fill="hsl(222 47% 7%)" />
+              <polygon
+                points={ringToPoints(scene.room)}
+                fill="hsl(222 47% 7%)"
+              />
 
               {view.showGrid &&
                 gridLines.map((l, i) => (
@@ -355,9 +382,9 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
                 onPointerDown={(e) => {
                   if (tool !== "select" || !vt) return;
                   e.stopPropagation();
-                  (e.currentTarget.ownerSVGElement as SVGSVGElement)?.setPointerCapture(
-                    e.pointerId,
-                  );
+                  (
+                    e.currentTarget.ownerSVGElement as SVGSVGElement
+                  )?.setPointerCapture(e.pointerId);
                   selectObstacle(o.id);
                   dragRef.current = {
                     kind: "obstacle",
@@ -397,7 +424,12 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
           </g>
         )}
 
-        <rect width="100%" height="100%" fill="url(#vignette)" pointerEvents="none" />
+        <rect
+          width="100%"
+          height="100%"
+          fill="url(#vignette)"
+          pointerEvents="none"
+        />
 
         {/* ---- screen-space overlay: blind callouts + camera markers ---- */}
         {vt && (
@@ -407,7 +439,11 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
                 const p = toScreen(r.centroid);
                 if (r.area < coverage.floorArea * 0.01) return null;
                 return (
-                  <g key={i} transform={`translate(${p.x},${p.y})`} pointerEvents="none">
+                  <g
+                    key={i}
+                    transform={`translate(${p.x},${p.y})`}
+                    pointerEvents="none"
+                  >
                     <rect
                       x={-46}
                       y={-11}
@@ -434,8 +470,10 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
               const p = toScreen(c.position);
               const selected = c.id === selectedCameraId;
               const color = c.color ?? "#22c55e";
-              const hx = p.x + Math.cos((c.direction * Math.PI) / 180) * HANDLE_R;
-              const hy = p.y + Math.sin((c.direction * Math.PI) / 180) * HANDLE_R;
+              const hx =
+                p.x + Math.cos((c.direction * Math.PI) / 180) * HANDLE_R;
+              const hy =
+                p.y + Math.sin((c.direction * Math.PI) / 180) * HANDLE_R;
               return (
                 <g key={c.id}>
                   {selected && (
@@ -543,7 +581,13 @@ export function FloorPlanCanvas({ coverage }: { coverage: CoverageResult }) {
         <CanvasButton label="Zoom out" onClick={() => zoomBy(0.8)}>
           <Minus className="h-4 w-4" />
         </CanvasButton>
-        <CanvasButton label="Fit to room" onClick={fit}>
+        <CanvasButton
+          label="Fit to room"
+          onClick={() => {
+            touchedRef.current = false;
+            fit();
+          }}
+        >
           <Maximize2 className="h-4 w-4" />
         </CanvasButton>
       </div>

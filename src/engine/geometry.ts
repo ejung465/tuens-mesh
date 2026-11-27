@@ -18,7 +18,8 @@ export const scale = (a: Vec2, s: number): Vec2 => ({ x: a.x * s, y: a.y * s });
 export const dot = (a: Vec2, b: Vec2): number => a.x * b.x + a.y * b.y;
 export const cross = (a: Vec2, b: Vec2): number => a.x * b.y - a.y * b.x;
 export const len = (a: Vec2): number => Math.hypot(a.x, a.y);
-export const dist = (a: Vec2, b: Vec2): number => Math.hypot(a.x - b.x, a.y - b.y);
+export const dist = (a: Vec2, b: Vec2): number =>
+  Math.hypot(a.x - b.x, a.y - b.y);
 
 export function normalize(a: Vec2): Vec2 {
   const l = len(a);
@@ -56,7 +57,11 @@ export function angleDelta(from: number, angle: number): number {
  * Is `angle` within the wedge starting at `from` spanning `span` radians
  * (measured clockwise)? Handles wrap-around.
  */
-export function angleWithin(angle: number, from: number, span: number): boolean {
+export function angleWithin(
+  angle: number,
+  from: number,
+  span: number,
+): boolean {
   if (span >= TAU) return true;
   return angleDelta(from, angle) <= span + 1e-9;
 }

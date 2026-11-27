@@ -87,7 +87,12 @@ export function SceneActions() {
       </div>
 
       <div className="grid grid-cols-2 gap-1.5">
-        <Button variant="secondary" size="sm" className="gap-1.5 text-xs" onClick={loadDemo}>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="gap-1.5 text-xs"
+          onClick={loadDemo}
+        >
           <Sparkles className="h-3.5 w-3.5" /> Demo
         </Button>
         <Button
@@ -100,7 +105,12 @@ export function SceneActions() {
         >
           <Trash2 className="h-3.5 w-3.5" /> Clear
         </Button>
-        <Button variant="secondary" size="sm" className="gap-1.5 text-xs" onClick={exportScene}>
+        <Button
+          variant="secondary"
+          size="sm"
+          className="gap-1.5 text-xs"
+          onClick={exportScene}
+        >
           <Download className="h-3.5 w-3.5" /> Export
         </Button>
         <Button
@@ -154,6 +164,10 @@ function NumField({
 }) {
   const [draft, setDraft] = React.useState(String(value));
   React.useEffect(() => setDraft(String(value)), [value]);
+  const commit = () => {
+    if (text) onCommitText?.(draft);
+    else onCommit?.(parseFloat(draft));
+  };
   return (
     <label className="flex flex-1 flex-col gap-1">
       <span className="text-[10px] uppercase tracking-wide text-muted-foreground">
@@ -164,12 +178,10 @@ function NumField({
         value={draft}
         inputMode={text ? "text" : "numeric"}
         onChange={(e) => setDraft(e.target.value)}
-        onBlur={() =>
-          text ? onCommitText?.(draft) : onCommit?.(parseFloat(draft))
-        }
+        onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            text ? onCommitText?.(draft) : onCommit?.(parseFloat(draft));
+            commit();
             (e.target as HTMLInputElement).blur();
           }
         }}

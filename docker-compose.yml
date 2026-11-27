@@ -1,0 +1,12 @@
+services:
+  tuens-mesh:
+    build: .
+    image: tuens-mesh:latest
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: "8787"
+      # Optional — enables the AI camera-feed analysis feature.
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      TUENS_MODEL: "${TUENS_MODEL:-claude-opus-4-8}"
+    restart: unless-stopped

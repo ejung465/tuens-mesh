@@ -1,12 +1,6 @@
 import { Layers, ShieldAlert, ShieldCheck } from "lucide-react";
 import type { CoverageResult } from "@/engine/types";
-import {
-  coverageTone,
-  fmtArea,
-  pctOf,
-  toneBg,
-  toneText,
-} from "@/lib/format";
+import { coverageTone, fmtArea, pctOf, toneBg, toneText } from "@/lib/format";
 import { useStore } from "@/store/useStore";
 import { cn } from "@/lib/utils";
 
@@ -17,7 +11,7 @@ export function CoverageReport({ coverage }: { coverage: CoverageResult }) {
   const blindPct = coverage.floorArea
     ? pctOf(coverage.blindArea / coverage.floorArea)
     : 0;
-  const redundantPct = coverage.coveredArea
+  const redundantPct = coverage.floorArea
     ? pctOf(coverage.redundantArea / coverage.floorArea)
     : 0;
 
@@ -27,7 +21,9 @@ export function CoverageReport({ coverage }: { coverage: CoverageResult }) {
         <h2 className="font-mono text-xs font-semibold uppercase tracking-wide text-muted-foreground">
           Coverage analysis
         </h2>
-        <span className={cn("font-mono text-lg font-bold tabular", toneText[tone])}>
+        <span
+          className={cn("font-mono text-lg font-bold tabular", toneText[tone])}
+        >
           {pct}%
         </span>
       </div>
@@ -47,7 +43,10 @@ export function CoverageReport({ coverage }: { coverage: CoverageResult }) {
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <Stat label="Floor area" value={`${fmtArea(coverage.floorArea)} ${unit}²`} />
+        <Stat
+          label="Floor area"
+          value={`${fmtArea(coverage.floorArea)} ${unit}²`}
+        />
         <Stat
           label="Covered"
           value={`${fmtArea(coverage.coveredArea)} ${unit}²`}
@@ -64,13 +63,20 @@ export function CoverageReport({ coverage }: { coverage: CoverageResult }) {
         />
       </div>
 
-      <div className={cn("flex items-start gap-2 rounded-md px-3 py-2 text-xs", toneBg[tone])}>
+      <div
+        className={cn(
+          "flex items-start gap-2 rounded-md px-3 py-2 text-xs",
+          toneBg[tone],
+        )}
+      >
         {tone === "good" ? (
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0" />
         ) : (
           <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
         )}
-        <span className="leading-snug">{recommendation(coverage, blindPct, redundantPct)}</span>
+        <span className="leading-snug">
+          {recommendation(coverage, blindPct, redundantPct)}
+        </span>
       </div>
 
       {/* Blind region breakdown */}

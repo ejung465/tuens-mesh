@@ -14,12 +14,7 @@
  * floor plan it is comfortably real-time.
  */
 
-import {
-  angleDelta,
-  angleWithin,
-  deg2rad,
-  raySegment,
-} from "./geometry";
+import { angleDelta, angleWithin, deg2rad, raySegment } from "./geometry";
 import type { Camera, Ring, Segment, Vec2 } from "./types";
 
 const CORNER_EPS = 1e-4;

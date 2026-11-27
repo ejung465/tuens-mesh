@@ -9,9 +9,24 @@ import {
 } from "@/components/ui/tooltip";
 
 const TOOLS: { id: Tool; label: string; hint: string; icon: typeof Video }[] = [
-  { id: "select", label: "Select", hint: "Select / move / rotate (V)", icon: MousePointer2 },
-  { id: "addCamera", label: "Add camera", hint: "Place a camera (C)", icon: Video },
-  { id: "addObstacle", label: "Add obstacle", hint: "Draw a wall or object (O)", icon: Square },
+  {
+    id: "select",
+    label: "Select",
+    hint: "Select / move / rotate (V)",
+    icon: MousePointer2,
+  },
+  {
+    id: "addCamera",
+    label: "Add camera",
+    hint: "Place a camera (C)",
+    icon: Video,
+  },
+  {
+    id: "addObstacle",
+    label: "Add obstacle",
+    hint: "Draw a wall or object (O)",
+    icon: Square,
+  },
 ];
 
 export function Toolbar() {
@@ -33,7 +48,7 @@ export function Toolbar() {
                   aria-pressed={active}
                   onClick={() => setTool(t.id)}
                   className={cn(
-                    "flex h-9 w-9 items-center justify-center rounded-md transition-colors cursor-pointer",
+                    "flex h-9 w-9 items-center justify-center rounded-md transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                     active
                       ? "bg-primary text-primary-foreground shadow"
                       : "text-muted-foreground hover:bg-accent hover:text-foreground",

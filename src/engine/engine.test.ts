@@ -28,7 +28,9 @@ describe("geometry primitives", () => {
 
   it("signed area flips with winding", () => {
     const r = rectRing(0, 0, 2, 2);
-    expect(Math.sign(signedArea(r))).toBe(-Math.sign(signedArea([...r].reverse())));
+    expect(Math.sign(signedArea(r))).toBe(
+      -Math.sign(signedArea([...r].reverse())),
+    );
   });
 
   it("point-in-ring detects inside vs outside", () => {
@@ -67,7 +69,9 @@ describe("visibility polygon", () => {
 
   it("a wall in front clips the range", () => {
     const wall = { a: { x: 4, y: -10 }, b: { x: 4, y: 10 } };
-    const blocked = computeVisibilityPolygon(camera({ fov: 90, range: 10 }), [wall]);
+    const blocked = computeVisibilityPolygon(camera({ fov: 90, range: 10 }), [
+      wall,
+    ]);
     const open = computeVisibilityPolygon(camera({ fov: 90, range: 10 }), []);
     expect(polygonArea(blocked)).toBeLessThan(polygonArea(open));
     // No point should sit appreciably past the wall.
@@ -126,9 +130,7 @@ describe("coverage analysis", () => {
     });
     const withPillar = computeCoverage({
       room,
-      obstacles: [
-        { id: "o1", label: "Pillar", points: rectRing(9, 8, 2, 4) },
-      ],
+      obstacles: [{ id: "o1", label: "Pillar", points: rectRing(9, 8, 2, 4) }],
       unit: "ft",
       cameras: [camera({ position: { x: 1, y: 10 }, fov: 120, range: 40 })],
     });

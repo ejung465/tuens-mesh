@@ -18,13 +18,14 @@ export function Inspector() {
   const removeObstacle = useStore((s) => s.removeObstacle);
 
   const camera = scene.cameras.find((c) => c.id === selectedCameraId) ?? null;
-  const obstacle = scene.obstacles.find((o) => o.id === selectedObstacleId) ?? null;
+  const obstacle =
+    scene.obstacles.find((o) => o.id === selectedObstacleId) ?? null;
 
   if (!camera && !obstacle) {
     return (
       <section className="rounded-lg border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
-        Select a camera or obstacle to edit it. Drag the body to move, the dotted
-        handle to aim.
+        Select a camera or obstacle to edit it. Drag the body to move, the
+        dotted handle to aim.
       </section>
     );
   }
@@ -49,7 +50,9 @@ export function Inspector() {
         <Field label="Name">
           <Input
             value={obstacle.label}
-            onChange={(e) => updateObstacle(obstacle.id, { label: e.target.value })}
+            onChange={(e) =>
+              updateObstacle(obstacle.id, { label: e.target.value })
+            }
           />
         </Field>
         <div className="font-mono text-[11px] text-muted-foreground">
@@ -138,10 +141,11 @@ export function Inspector() {
             <button
               key={col}
               type="button"
-              aria-label={`Set color ${col}`}
+              aria-label="Set camera tint"
+              aria-pressed={(camera.color ?? CAMERA_COLORS[0]) === col}
               onClick={() => updateCamera(camera.id, { color: col })}
               className={cn(
-                "h-6 w-6 rounded-md border-2 transition-transform cursor-pointer hover:scale-110",
+                "h-6 w-6 rounded-md border-2 transition-transform cursor-pointer hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 (camera.color ?? CAMERA_COLORS[0]) === col
                   ? "border-foreground"
                   : "border-transparent",

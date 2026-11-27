@@ -1,11 +1,5 @@
 import * as React from "react";
-import {
-  ImagePlus,
-  Loader2,
-  ScanSearch,
-  Sparkles,
-  Wand2,
-} from "lucide-react";
+import { ImagePlus, Loader2, ScanSearch, Sparkles, Wand2 } from "lucide-react";
 import {
   analyzeCameraFeed,
   fileToBase64,
@@ -131,9 +125,7 @@ export function CameraFeedAnalyzer() {
 
         <div className="flex flex-col gap-3">
           {/* Dropzone / file picker */}
-          <label
-            className="group relative flex h-40 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-secondary/30 transition-colors hover:border-primary/50"
-          >
+          <label className="group relative flex h-40 cursor-pointer items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-secondary/30 transition-colors hover:border-primary/50 focus-within:border-primary focus-within:ring-2 focus-within:ring-ring">
             {preview ? (
               <img
                 src={preview}
@@ -197,7 +189,10 @@ export function CameraFeedAnalyzer() {
               </div>
               <div className="grid grid-cols-3 gap-2 font-mono text-xs">
                 <Estimate label="FOV" value={`${Math.round(result.fov)}°`} />
-                <Estimate label="Range" value={`${Math.round(result.rangeFeet)} ft`} />
+                <Estimate
+                  label="Range"
+                  value={`${Math.round(result.rangeFeet)} ft`}
+                />
                 <Estimate label="Mount" value={result.mount} />
               </div>
               {result.reasoning && (
@@ -236,7 +231,8 @@ export function CameraFeedAnalyzer() {
           </div>
 
           <p className="text-center text-[11px] text-muted-foreground">
-            After placing, click inside the room to drop the camera, then aim it.
+            After placing, click inside the room to drop the camera, then aim
+            it.
           </p>
         </div>
       </DialogContent>
