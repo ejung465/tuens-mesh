@@ -759,17 +759,30 @@ class SystemState:
     def __init__(self, default_armed: bool):
         self.lock = threading.Lock()
         self.armed = default_armed
+        # Parked-car alerts are off by default so phone pushes stay about people/pets.
+        self.car_alerts = False
         try:
-            self.armed = bool(json.loads(STATE_FILE.read_text())["armed"])
-        except (OSError, ValueError, KeyError):
+            saved = json.loads(STATE_FILE.read_text())
+            self.armed = bool(saved.get("armed", self.armed))
+            self.car_alerts = bool(saved.get("car_alerts", self.car_alerts))
+        except (OSError, ValueError, AttributeError):
             pass
         self.snapshot: dict = {"detections": [], "frame": [0, 0], "updated": 0}
+
+    def _save(self) -> None:
+        STATE_FILE.write_text(json.dumps({"armed": self.armed, "car_alerts": self.car_alerts}))
 
     def set_armed(self, armed: bool) -> None:
         with self.lock:
             self.armed = armed
-            STATE_FILE.write_text(json.dumps({"armed": armed}))
+            self._save()
         log(f"system {'ARMED' if armed else 'DISARMED'}")
+
+    def set_car_alerts(self, on: bool) -> None:
+        with self.lock:
+            self.car_alerts = on
+            self._save()
+        log(f"car alerts {'ON' if on else 'OFF'}")
 
 
 # ---------------------------------------------------------------------------
@@ -829,7 +842,7 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 return self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
             if path == "/api/state":
                 with state.lock:
-                    snap = dict(state.snapshot, armed=state.armed)
+                    snap = dict(state.snapshot, armed=state.armed, car_alerts=state.car_alerts)
                 snap.update(online=grabber.online, zones=zones_public, now=time.time(),
                             recording=bool(incidents and incidents.active),
                             storage=incidents.usage() if incidents else None)
@@ -921,17 +934,21 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
             # header without a CORS preflight, which we never approve.
             if not self._host_ok() or self.headers.get("X-Front-Door") != "1":
                 return self._send(403, b"forbidden", "text/plain")
-            if urlsplit(self.path).path != "/api/arm":
+            routes = {"/api/arm": ("armed", state.set_armed),
+                      "/api/car-alerts": ("car_alerts", state.set_car_alerts)}
+            route = routes.get(urlsplit(self.path).path)
+            if route is None:
                 return self._send(404, b"not found", "text/plain")
+            key, setter = route
             try:
                 n = int(self.headers.get("Content-Length", "0"))
-                armed = json.loads(self.rfile.read(min(n, 1024)) or b"{}")["armed"]
-                if not isinstance(armed, bool):
+                value = json.loads(self.rfile.read(min(n, 1024)) or b"{}")[key]
+                if not isinstance(value, bool):
                     raise ValueError
-            except (ValueError, KeyError):
-                return self._json({"error": "send {\"armed\": true|false}"}, 400)
-            state.set_armed(armed)
-            return self._json({"armed": armed})
+            except (ValueError, KeyError, TypeError):
+                return self._json({"error": f"send {{\"{key}\": true|false}}"}, 400)
+            setter(value)
+            return self._json({key: value})
 
     return Handler
 
@@ -1031,7 +1048,8 @@ def main() -> None:
         track.brand, track.brand_conf, track.top3, track.status = brand, conf, top3, "identified"
         log(f"parked car #{track.id}: {brand} {conf:.0%} (top: {top3})")
         # A car already parked when the watcher (re)starts isn't news.
-        if not state.armed or track.first_seen - started < startup_grace:
+        # Car alerts toggle off: the live view still shows the brand, no picture or push.
+        if not state.armed or not state.car_alerts or track.first_seen - started < startup_grace:
             return
         label = f"{brand} {conf:.0%}" if brand != "Unknown" else f"Unknown (best {top3[0][0]} {conf:.0%})" if top3 else "Unknown"
         jpeg = to_jpeg(crop_to_subject(draw(frame, cfg, dets, highlight=track.box,

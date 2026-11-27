@@ -35,6 +35,9 @@
   .arm.on .knob { background: var(--armed); }
   .arm.on .knob::after { transform: translateX(14px); }
   .arm:disabled { opacity: .6; cursor: wait; }
+  .arm.car { font-weight: 500; color: var(--muted); }
+  .arm.car.on { border-color: rgba(56,189,248,.5); background: rgba(56,189,248,.12); color: var(--text); }
+  .arm.car.on .knob { background: var(--car); }
 
   main { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; padding: 16px; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
@@ -109,6 +112,7 @@
   <span class="cam">Front door</span>
   <div class="status"><span id="dot" class="dot"></span><span id="statusText">Connecting…</span></div>
   <div class="spacer"></div>
+  <button id="carAlerts" class="arm car" disabled title="Parked-car alerts (pictures + phone pushes). Off keeps alerts about people and pets only."><span class="knob"></span><span id="carText">Car alerts</span></button>
   <button id="arm" class="arm" disabled><span class="knob"></span><span id="armText">…</span></button>
 </header>
 
@@ -156,7 +160,7 @@
 const $ = (id) => document.getElementById(id);
 const CAT_COLOR = { Person: "var(--person)", Pet: "var(--pet)", Vehicle: "var(--car)" };
 const ZONE_COLOR = { Walkway: "var(--z-walkway)", Yard: "var(--z-yard)", Parking: "var(--z-parking)" };
-let armed = null, zonesDrawn = false;
+let armed = null, carAlerts = null, zonesDrawn = false;
 
 // Overlay toggle (remembered per browser; fine if storage is unavailable)
 let showOverlay = true;
@@ -216,13 +220,18 @@ function render(s) {
   btn.classList.toggle("on", armed);
   $("armText").textContent = armed ? "Armed" : "Disarmed";
 
+  carAlerts = !!s.car_alerts;
+  $("carAlerts").disabled = false;
+  $("carAlerts").classList.toggle("on", carAlerts);
+  $("carText").textContent = carAlerts ? "Car alerts on" : "Car alerts off";
+
   const count = (cat, zoned) => (s.detections || []).filter((d) => d.category === cat && (!zoned || d.zone)).length;
   const parked = (s.detections || []).filter((d) => d.parking);
   $("now").innerHTML = `
     <div><span>People in zones</span><b>${count("Person", true)}</b></div>
     <div><span>Pets in zones</span><b>${count("Pet", true)}</b></div>
     <div><span>Cars in parking spot</span><b>${parked.length}</b></div>
-    <div><span>Alerts</span><b>${armed ? "On" : "Off (disarmed)"}</b></div>`;
+    <div><span>Alerts</span><b>${armed ? (carAlerts ? "People, pets, cars" : "People, pets") : "Off (disarmed)"}</b></div>`;
   $("recPill").classList.toggle("show", !!s.recording);
   if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB (oldest clips loop out; pictures stay)`;
 }
@@ -284,6 +293,16 @@ $("arm").onclick = async () => {
       body: JSON.stringify({ armed: next }) });
     if (r.ok) armed = (await r.json()).armed;
   } finally { $("arm").disabled = false; }
+};
+
+$("carAlerts").onclick = async () => {
+  if (carAlerts === null) return;
+  $("carAlerts").disabled = true;
+  try {
+    const r = await fetch("/api/car-alerts", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
+      body: JSON.stringify({ car_alerts: !carAlerts }) });
+    if (r.ok) carAlerts = (await r.json()).car_alerts;
+  } finally { $("carAlerts").disabled = false; }
 };
 
 // Reconnect the video if the stream drops

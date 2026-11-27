@@ -9,7 +9,10 @@ Home front-door watcher for the Tapo TC82 (`front_door` in `../go2rtc.yaml`).
   picture, on both channels (Mac banner + ntfy push). 2-minute cooldown per
   zone + type.
 - **Parking** zone: once a car sits still for 60s, CLIP guesses the brand
-  (`Tesla 72%`, or `Unknown` under 35%) and alerts.
+  (`Tesla 72%`, or `Unknown` under 35%). The guess always shows on the live
+  view; the alert (picture + push) is sent only when **Car alerts** is on in
+  the dashboard header. It's **off by default**, so alerts stay about people
+  and pets.
 - **Arm / disarm**: when disarmed, detection keeps running for the dashboard but
   no alerts are sent or saved. The setting survives restarts (`state.json`).
 
