@@ -53,8 +53,8 @@ they leave.
 ffmpeg keeps a rolling ~30s buffer of the camera in 2-second chunks
 (`clips/.buffer`, no re-encoding, ~0.5% CPU). When a Person/Pet enters a
 Walkway/Yard zone while armed, an incident starts: one picture is saved, and
-recording continues until nobody has been in a zone for 3s. The clip
-(`clips/<same name as the picture>.mp4`) runs from ~5s before to ~3s after,
+recording continues until nobody has been in a zone for 6s. The clip
+(`clips/<same name as the picture>.mp4`) runs from ~3s before to ~6s after,
 rounded out to whole 2-second chunks, so expect a few seconds extra.
 Incidents longer than 10 minutes are split.
 

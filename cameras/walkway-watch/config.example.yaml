@@ -73,8 +73,8 @@ alerts:
 recording:
   enabled: true
   save_dir: "clips"
-  pre_seconds: 5 # video kept from before the person/pet showed up
-  post_seconds: 3 # keep recording this long after they leave
+  pre_seconds: 3 # video kept from before the person/pet showed up
+  post_seconds: 6 # keep recording this long after they leave
   max_clip_seconds: 600 # a very long incident is split into 10-minute clips
   max_storage_gb: 50 # loop: oldest videos are deleted past this; their pictures stay
 

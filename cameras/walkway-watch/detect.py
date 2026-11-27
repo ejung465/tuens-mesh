@@ -374,8 +374,8 @@ class IncidentRecorder:
     oldest videos go first, their snapshots stay."""
 
     def __init__(self, rcfg: dict, clips_dir: Path, segs: SegmentRecorder):
-        self.pre = float(rcfg.get("pre_seconds", 5))
-        self.post = float(rcfg.get("post_seconds", 3))
+        self.pre = float(rcfg.get("pre_seconds", 3))
+        self.post = float(rcfg.get("post_seconds", 6))
         self.max_len = float(rcfg.get("max_clip_seconds", 600))
         self.max_bytes = float(rcfg.get("max_storage_gb", 50)) * 1024 ** 3
         self.dir = clips_dir
