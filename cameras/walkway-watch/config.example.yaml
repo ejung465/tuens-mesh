@@ -69,6 +69,11 @@ alerts:
   priority: # ntfy levels: min, low, default, high, urgent. Home/Away is switched in the dashboard.
     home: {Person: high, Pet: default, Vehicle: low}
     away: {Person: urgent, Pet: high, Vehicle: default}
+  # Walkway direction (Inbound/Outbound checkboxes under Arming in the dashboard):
+  # how far the feet must move, as a fraction of frame height, to count as a direction.
+  walkway_direction:
+    min_move: 0.06
+    lost_after_seconds: 3 # the track survives short detection dropouts
 
 recording:
   enabled: true

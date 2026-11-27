@@ -31,6 +31,27 @@ Switches in the dashboard header:
 
 Priorities per mode are in `alerts.priority` in `config.yaml`.
 
+### Walkway direction (Arming)
+
+The **Arming** card in the dashboard sidebar has two checkboxes,
+**Inbound** (street → house) and **Outbound** (house → street), for both
+**Armed** (the push / Mac banner) and **High alert** (the pop-open). They only
+affect people on the Walkway; other zones and pets are unchanged.
+
+- Both checked (the default): alerts the moment someone steps on the
+  Walkway, as before.
+- One checked: waits until the person's feet have moved ~6% of the frame
+  height that way (about a step or two, 1-2s), then alerts. "Person coming
+  up the walkway" / "Person heading out to the street". Each direction alerts
+  once per visit, so someone who walks up and then leaves can trigger both.
+- None checked: people on the Walkway never alert for that row.
+
+Direction comes from following the person's feet point frame to frame
+(down the frame = toward the house). The clip and picture are still saved
+for filtered-out walks, so the history stays complete. With several people on
+the Walkway at once it follows the one nearest where it last saw someone.
+Tuning is in `alerts.walkway_direction` in `config.yaml`.
+
 Home/Away can flip automatically with two iPhone Shortcuts automations
 (Leave home → away, Arrive home → home). The exact URL and header to paste
 are in `phone-shortcuts.txt` (gitignored, because it contains the login).

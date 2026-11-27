@@ -103,6 +103,15 @@
   .rec-pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--armed); animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .25; } }
   .storage { color: var(--muted); font-size: 12px; margin-top: 10px; }
+  .arming { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+  .arming p { margin: -4px 0 10px; color: var(--muted); font-size: 12px; }
+  .dirrow { display: grid; grid-template-columns: 108px 1fr 1fr; align-items: center; gap: 6px; padding: 5px 0; font-size: 13px; }
+  .dirrow > span { font-weight: 600; }
+  .dirrow.off > span::after { content: " (off)"; font-weight: 400; color: var(--muted); }
+  .dirrow label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+  .dirrow input { width: 15px; height: 15px; margin: 0; accent-color: var(--armed); cursor: pointer; }
+  .dirrow.high input { accent-color: var(--person); }
+  .dirnote { color: var(--muted); font-size: 12px; margin-top: 4px; min-height: 16px; }
   .modal { position: fixed; inset: 0; z-index: 10; display: none; place-items: center; background: rgba(0,0,0,.78); padding: 24px; }
   .modal.show { display: grid; }
   .modal .card { width: min(1100px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
@@ -151,6 +160,17 @@
   </section>
 
   <aside>
+    <div class="arming">
+      <h2>Arming · Walkway direction</h2>
+      <p>Which way a person walks on the Walkway decides whether it alerts. Inbound: street → house. Outbound: house → street.</p>
+      <div class="dirrow" id="dirArmed" data-filter="walkway_armed"><span>Armed</span>
+        <label><input type="checkbox" data-dir="inbound" disabled>Inbound</label>
+        <label><input type="checkbox" data-dir="outbound" disabled>Outbound</label></div>
+      <div class="dirrow high" id="dirHigh" data-filter="walkway_high"><span>High alert</span>
+        <label><input type="checkbox" data-dir="inbound" disabled>Inbound</label>
+        <label><input type="checkbox" data-dir="outbound" disabled>Outbound</label></div>
+      <div class="dirnote" id="dirNote"></div>
+    </div>
     <h2>Right now</h2>
     <div class="now" id="now"></div>
     <h2>Recent alerts</h2>
@@ -244,6 +264,21 @@ function render(s) {
   mode = s.mode;
   for (const b of $("mode").querySelectorAll("button")) b.classList.toggle("on", b.dataset.mode === mode);
 
+  const notes = [];
+  for (const [rowId, on, name] of [["dirArmed", armed, "Walkway pushes"], ["dirHigh", highAlert, "High alert"]]) {
+    const row = $(rowId), dirs = s[row.dataset.filter];
+    if (!dirs) continue;
+    row.classList.toggle("off", !on);
+    for (const cb of row.querySelectorAll("input")) {
+      if (!dirPending) cb.checked = !!dirs[cb.dataset.dir];
+      cb.disabled = dirPending;
+    }
+    const picked = ["inbound", "outbound"].filter((d) => dirs[d]);
+    if (picked.length === 0) notes.push(`${name}: never for people on the Walkway.`);
+    else if (picked.length === 1) notes.push(`${name}: ${picked[0]} only, once the direction is clear (about a step).`);
+  }
+  $("dirNote").textContent = notes.join(" ");
+
   const count = (cat, zoned) => (s.detections || []).filter((d) => d.category === cat && (!zoned || d.zone)).length;
   const parked = (s.detections || []).filter((d) => d.parking);
   $("now").innerHTML = `
@@ -324,6 +359,16 @@ async function setting(path, body, btn) {
 }
 $("carAlerts").onclick = () => carAlerts !== null && setting("/api/car-alerts", { car_alerts: !carAlerts }, $("carAlerts"));
 $("highAlert").onclick = () => highAlert !== null && setting("/api/high-alert", { high_alert: !highAlert }, $("highAlert"));
+let dirPending = false;
+for (const row of [$("dirArmed"), $("dirHigh")]) {
+  row.onchange = async () => {
+    const body = {};
+    for (const cb of row.querySelectorAll("input")) body[cb.dataset.dir] = cb.checked;
+    dirPending = true;
+    try { await setting("/api/" + row.dataset.filter.replace("_", "-"), { [row.dataset.filter]: body }); }
+    finally { dirPending = false; }
+  };
+}
 $("mode").onclick = (ev) => {
   const b = ev.target.closest("button");
   if (b && mode !== null && b.dataset.mode !== mode) setting("/api/mode", { mode: b.dataset.mode });

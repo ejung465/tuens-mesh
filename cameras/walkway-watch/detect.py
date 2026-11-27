@@ -13,7 +13,8 @@ When ARMED, alerts go to every enabled channel (Mac banner, ntfy push) with a
 picture, once per visit per zone + type, at a priority set by Home / Away.
 Clicking one opens that alert's page: live view + the incident clip (on the
 phone via a login-protected, Tailscale-only view). High alert brings the Mac
-app to the front when someone comes up the walkway. When DISARMED, detection
+app to the front when someone comes up the walkway. Walkway people can be filtered
+by direction (inbound / outbound) for pushes and High alert. When DISARMED, detection
 keeps running for the dashboard but nothing is sent. Settings live in the
 dashboard (http://localhost:8765) / the "Tuens Mesh" Mac app.
 
@@ -116,6 +117,9 @@ def load_config(path: Path) -> dict:
     pri = alerts.setdefault("priority", {})
     pri.setdefault("home", {"Person": "high", "Pet": "default", "Vehicle": "low"})
     pri.setdefault("away", {"Person": "urgent", "Pet": "high", "Vehicle": "default"})
+    wd = alerts.setdefault("walkway_direction", {})
+    wd.setdefault("min_move", 0.06)  # feet must move this much (fraction of frame height) to count
+    wd.setdefault("lost_after_seconds", 3)  # track continues across short dropouts
 
     if "ntfy" in cfg.get("notify", {}).get("channels", []):
         topic = cfg["notify"].get("ntfy", {}).get("topic", "")
@@ -509,6 +513,46 @@ def detect(model: YOLO, frame: np.ndarray, cfg: dict) -> list[Detection]:
     return out
 
 
+class WalkwayTrack:
+    """Follows the person on the Walkway by their feet point to tell which way
+    they're going. The walkway runs from the street (top of the frame) to the
+    house (bottom, under the camera), so feet moving down the frame = inbound,
+    up = outbound. Reports a direction each time the feet move min_move from
+    the farthest point seen since the last report, so a turn-around (walk up,
+    ring the bell, leave) gives inbound and then outbound."""
+
+    def __init__(self, min_move: float, lost_after: float):
+        self.min_move, self.lost_after = min_move, lost_after
+        self.pos: tuple | None = None
+        self.last_seen = -1e18
+        self.ys: list[float] = []
+        self.lo = self.hi = 0.0
+
+    def update(self, feet: list[tuple[float, float]], now: float) -> str | None:
+        if not feet:
+            return None
+        if self.pos is None or now - self.last_seen > self.lost_after:
+            self.pos, self.ys = None, []
+        # Several people: follow the one nearest where we last saw someone.
+        p = feet[0] if self.pos is None else min(
+            feet, key=lambda f: (f[0] - self.pos[0]) ** 2 + (f[1] - self.pos[1]) ** 2)
+        new_track = self.pos is None
+        self.pos, self.last_seen = p, now
+        self.ys = (self.ys + [p[1]])[-3:]
+        y = sorted(self.ys)[len(self.ys) // 2]  # median of the last 3: box jitter isn't movement
+        if new_track:
+            self.lo = self.hi = y
+            return None
+        self.lo, self.hi = min(self.lo, y), max(self.hi, y)
+        if y - self.lo >= self.min_move:
+            self.lo = self.hi = y
+            return "inbound"
+        if self.hi - y >= self.min_move:
+            self.lo = self.hi = y
+            return "outbound"
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Parking: track stationary cars and identify brand
 # ---------------------------------------------------------------------------
@@ -705,6 +749,8 @@ def send_ntfy_notification(
 
 
 TAGS = {"Person": "bust_in_silhouette", "Pet": "dog", "Vehicle": "red_car"}
+WALK = ("Walkway", "Person")
+WALK_SUBTITLE = {"inbound": "Person coming up the walkway", "outbound": "Person heading out to the street"}
 
 # On the internal disk so the notification app can read it (project is on a USB drive).
 ALERT_IMAGE_DIR = Path.home() / "Library" / "Caches" / "walkway-watch"
@@ -807,6 +853,10 @@ def to_jpeg(img: np.ndarray, quality: int = 85) -> bytes:
 
 class SystemState:
     MODES = ("home", "away")
+    DIRECTIONS = ("inbound", "outbound")
+    # Walkway direction filters: which ways a walking person triggers the push
+    # (walkway_armed) and the High alert pop-open (walkway_high).
+    DIRECTION_FILTERS = ("walkway_armed", "walkway_high")
 
     def __init__(self, default_armed: bool):
         self.lock = threading.Lock()
@@ -817,6 +867,8 @@ class SystemState:
         self.high_alert = False
         # Home / away sets how loud alerts are. Away (the louder one) until told otherwise.
         self.mode = "away"
+        self.walkway_armed = {d: True for d in self.DIRECTIONS}
+        self.walkway_high = {d: True for d in self.DIRECTIONS}
         try:
             saved = json.loads(STATE_FILE.read_text())
             self.armed = bool(saved.get("armed", self.armed))
@@ -824,17 +876,34 @@ class SystemState:
             self.high_alert = bool(saved.get("high_alert", self.high_alert))
             if saved.get("mode") in self.MODES:
                 self.mode = saved["mode"]
+            for name in self.DIRECTION_FILTERS:
+                if self.valid_directions(saved.get(name)):
+                    setattr(self, name, dict(saved[name]))
         except (OSError, ValueError, AttributeError):
             pass
         self.snapshot: dict = {"detections": [], "frame": [0, 0], "updated": 0}
 
+    @classmethod
+    def valid_directions(cls, value) -> bool:
+        return (isinstance(value, dict) and set(value) == set(cls.DIRECTIONS)
+                and all(isinstance(v, bool) for v in value.values()))
+
     def _save(self) -> None:
-        STATE_FILE.write_text(json.dumps({"armed": self.armed, "car_alerts": self.car_alerts,
-                                          "high_alert": self.high_alert, "mode": self.mode}))
+        STATE_FILE.write_text(json.dumps(self.public()))
 
     def public(self) -> dict:
         return {"armed": self.armed, "car_alerts": self.car_alerts,
-                "high_alert": self.high_alert, "mode": self.mode}
+                "high_alert": self.high_alert, "mode": self.mode,
+                "walkway_armed": dict(self.walkway_armed), "walkway_high": dict(self.walkway_high)}
+
+    def directions_setter(self, name: str):
+        def set_directions(value: dict) -> None:
+            with self.lock:
+                setattr(self, name, dict(value))
+                self._save()
+            on = [d for d in self.DIRECTIONS if value[d]] or ["none"]
+            log(f"{name} directions: {', '.join(on)}")
+        return set_directions
 
     def set_high_alert(self, on: bool) -> None:
         with self.lock:
@@ -894,7 +963,9 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
     setters = {"/api/arm": ("armed", state.set_armed),
                "/api/car-alerts": ("car_alerts", state.set_car_alerts),
                "/api/high-alert": ("high_alert", state.set_high_alert),
-               "/api/mode": ("mode", state.set_mode)}
+               "/api/mode": ("mode", state.set_mode),
+               "/api/walkway-armed": ("walkway_armed", state.directions_setter("walkway_armed")),
+               "/api/walkway-high": ("walkway_high", state.directions_setter("walkway_high"))}
     remote_post = ("/api/mode",)
 
     def recording_stems() -> set[str]:
@@ -1090,10 +1161,15 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 if key == "mode":
                     if value not in SystemState.MODES:
                         raise ValueError
+                elif key in SystemState.DIRECTION_FILTERS:
+                    if not SystemState.valid_directions(value):
+                        raise ValueError
                 elif not isinstance(value, bool):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
-                hint = '"home"|"away"' if key == "mode" else "true|false"
+                hint = ('"home"|"away"' if key == "mode" else
+                        '{"inbound": true|false, "outbound": true|false}'
+                        if key in SystemState.DIRECTION_FILTERS else "true|false")
                 return self._json({"error": f"send {{\"{key}\": {hint}}}"}, 400)
             setter(value)
             return self._json({key: value})
@@ -1237,6 +1313,8 @@ def main() -> None:
     # spam you, but stepping from the Yard onto the Walkway always alerts.
     visit_gap = float(cfg["alerts"]["new_visit_after_seconds"])
     visit: dict = {"keys": set(), "last_seen": -1e18, "stem": None}
+    wd = cfg["alerts"]["walkway_direction"]
+    walk_track = WalkwayTrack(float(wd["min_move"]), float(wd["lost_after_seconds"]))
     poll = det_cfg["poll_interval_seconds"]
     log(f"watching {cfg['_rtsp_url']}, zones={[z['name'] for z in cfg['zones']]}, "
         f"every {poll}s, channels={cfg['notify']['channels']}, armed={state.armed}")
@@ -1304,11 +1382,43 @@ def main() -> None:
             if incidents and incidents.active:
                 visit["stem"] = incidents.active.stem
 
-            # High alert: a person on the walkway pops the app open right away.
+            # Walkway direction filters (people on the Walkway only). Both
+            # directions checked = alert the moment they step on, as before.
+            # Otherwise wait until the track shows which way they're walking,
+            # and alert only for a checked direction (once per visit each).
             with state.lock:
                 high_alert = state.high_alert
-            if high_alert and ("Walkway", "Person") in new_keys:
+                dirs_armed = {d for d, on in state.walkway_armed.items() if on}
+                dirs_high = {d for d, on in state.walkway_high.items() if on}
+            walk_feet = [((d.box[0] + d.box[2]) / 2 / w, d.box[3] / h) for d in dets
+                         if armed and d.category == "Person" and d.zone and d.zone["label"] == "Walkway"]
+            direction = walk_track.update(walk_feet, now)
+            if direction:
+                log(f"walkway person {direction}")
+            walk_entered = WALK in new_keys
+            all_dirs = set(SystemState.DIRECTIONS)
+
+            def walkway_fires(allowed: set, tag: str) -> str | None:
+                """'enter' / 'inbound' / 'outbound' if this filter fires on this frame."""
+                if allowed == all_dirs:
+                    return "enter" if walk_entered else None
+                if direction in allowed and (tag, direction) not in visit["keys"]:
+                    visit["keys"].add((tag, direction))
+                    return direction
+                return None
+
+            if high_alert and walkway_fires(dirs_high, "pop"):
                 threading.Thread(target=pop_open_app, daemon=True).start()
+            walk_push = walkway_fires(dirs_armed, "push")
+            if walk_entered:
+                visit["keys"].add(WALK)
+                if walk_push is None:
+                    new_keys.remove(WALK)  # filtered: wait for a direction (or never)
+            if walk_push in all_dirs:
+                d = best[WALK]
+                subtitle = WALK_SUBTITLE[walk_push]
+                notify_all(cfg, "Walkway", subtitle, f"{d.conf:.0%} confidence", TAGS["Person"],
+                           picture(WALK), stem=visit["stem"], priority=priority_for("Person"))
 
             for key in new_keys:
                 visit["keys"].add(key)
