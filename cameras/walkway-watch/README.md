@@ -66,8 +66,22 @@ they leave.
 - Mac banner → `http://localhost:8765/incident/<name>`
 - Phone push → `http://<tailscale_host>:8766/incident/<name>`. This phone
   view only answers Tailscale devices, needs the login in `remote:` (same as
-  go2rtc's), and can only view and switch Home/Away. It can't disarm or
-  change other settings.
+  go2rtc's), and can only view, switch Home/Away, and mark an alert right or
+  false. It can't disarm or change other settings.
+
+## Overlays on clips, and "was that really there?"
+
+The dashboard's clip player and the alert page draw the same zone outlines and
+boxes with confidence as the live view (**Overlays** button). After a clip is
+saved the detector runs over it once more (`clips/<name>.boxes.json`); older
+clips are processed the first time you open them. This second pass looks at
+frames every 0.2s, so its percentages can differ a little from the alert's.
+Fullscreen video shows no overlays.
+
+Every alert can be marked **✓ really there** or **✕ false alarm**, in the
+Recent alerts list, the clip player, or on the alert page (including from the
+phone). Tap again to undo. Answers are stored in `feedback.json` and tallied
+under "Right now". They're a record only: they don't change detection yet.
 
 ## Incident clips (loop recording)
 

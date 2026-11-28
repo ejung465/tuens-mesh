@@ -51,6 +51,9 @@ os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 import requests  # noqa: E402
+# Import now, on the main thread: the first detection and the brand classifier's
+# warm-up otherwise import it at the same moment, which sometimes crashes startup.
+import torchvision  # noqa: E402,F401
 import yaml  # noqa: E402
 from ultralytics import YOLO  # noqa: E402
 
@@ -185,6 +188,38 @@ def iou(a: tuple, b: tuple) -> float:
     return inter / union if union > 0 else 0.0
 
 
+class FeedbackStore:
+    """The owner's "was that really there?" answers, per alert (feedback.json)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        try:
+            self.items: dict = dict(json.loads(path.read_text()))
+        except (OSError, ValueError, TypeError):
+            self.items = {}
+
+    def get(self, stem: str) -> bool | None:
+        with self.lock:
+            return self.items.get(stem, {}).get("correct")
+
+    def set(self, stem: str, correct: bool | None) -> None:
+        with self.lock:
+            if correct is None:
+                self.items.pop(stem, None)
+            else:
+                self.items[stem] = {"correct": correct, "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.items, indent=1))
+            tmp.replace(self.path)
+        log(f"feedback {stem}: " + {True: "correct", False: "FALSE ALARM", None: "cleared"}[correct])
+
+    def counts(self) -> dict:
+        with self.lock:
+            right = sum(1 for v in self.items.values() if v.get("correct"))
+            return {"right": right, "wrong": len(self.items) - right}
+
+
 class SnapshotStore:
     """Keeps the last N alert snapshots on disk, pruning older ones."""
 
@@ -196,6 +231,7 @@ class SnapshotStore:
         self.dir.mkdir(parents=True, exist_ok=True)
 
         self.clips_dir: Path | None = None  # set when incident recording is on
+        self.feedback: FeedbackStore | None = None
 
     def save(self, jpeg_bytes: bytes, label: str) -> Path:
         path = self.dir / f"{time.strftime('%Y%m%d-%H%M%S')}_{label}.jpg"
@@ -212,7 +248,8 @@ class SnapshotStore:
         stamp, _, rest = p.stem.partition("_")
         when = time.strptime(stamp, "%Y%m%d-%H%M%S")
         item = {"file": p.name, "stem": p.stem, "time": time.strftime("%Y-%m-%d %H:%M:%S", when),
-                "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None}
+                "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None,
+                "feedback": self.feedback.get(p.stem) if self.feedback else None}
         if self.clips_dir:
             clip, meta = self.clips_dir / (p.stem + ".mp4"), self.clips_dir / (p.stem + ".json")
             if clip.is_file():
@@ -400,7 +437,9 @@ class IncidentRecorder:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.segs = segs
         self.active: Incident | None = None
+        self.annotator: ClipAnnotator | None = None
         self.pending: list[Incident] = []
+        self.building: list[Incident] = []  # their chunks must outlive the ffmpeg run
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="clips")
 
     def start(self, stem: str, what: str, now: float) -> None:
@@ -428,8 +467,9 @@ class IncidentRecorder:
                           if s <= p.end and (segs[i + 1][0] if i + 1 < len(segs) else now) > p.start - self.pre]
                 if newest > p.end:  # drop the still-open chunk
                     wanted = [w for w in wanted if w != segs[-1][1]]
+                self.building.append(p)
                 self.worker.submit(self._build, p, wanted)
-        oldest_needed = min([i.start - self.pre - 2 * SEGMENT_SECONDS for i in [self.active, *self.pending] if i]
+        oldest_needed = min([i.start - self.pre - 2 * SEGMENT_SECONDS for i in [self.active, *self.pending, *self.building] if i]
                             + [now - 30])
         self.segs.prune(oldest_needed)
         return self.active is not None
@@ -468,9 +508,13 @@ class IncidentRecorder:
             (self.dir / f"{inc.stem}.json").write_text(json.dumps(
                 {"duration": duration, "start": inc.start, "end": inc.end, "what": inc.what}))
             log(f"[clips] saved {out.name} (~{duration}s, {out.stat().st_size / 1e6:.1f} MB)")
+            if self.annotator:
+                self.annotator.submit(inc.stem)
             self._enforce_cap()
         except Exception as e:
             log(f"[clips] error building clip: {e!r}")
+        finally:
+            self.building.remove(inc)
 
     def _enforce_cap(self) -> None:
         clips = sorted(self.dir.glob("*.mp4"), key=lambda p: p.name)  # names start with the date
@@ -480,6 +524,7 @@ class IncidentRecorder:
             total -= old.stat().st_size
             old.unlink(missing_ok=True)
             (self.dir / f"{old.stem}.json").unlink(missing_ok=True)
+            (self.dir / f"{old.stem}.boxes.json").unlink(missing_ok=True)
             log(f"[clips] storage cap reached, deleted oldest video {old.name} (picture kept)")
 
     def usage(self) -> dict:
@@ -574,6 +619,76 @@ class WalkwayTrack:
             self.lo = self.hi = y
             return "outbound"
         return None
+
+
+def det_public(d: Detection, w: int, h: int) -> dict:
+    """A detection as the web pages draw it (box as 0..1 of the frame)."""
+    return {"category": d.category, "conf": round(d.conf, 3),
+            "box": [round(d.box[0] / w, 4), round(d.box[1] / h, 4), round(d.box[2] / w, 4), round(d.box[3] / h, 4)],
+            "zone": d.zone["label"] if d.zone else None}
+
+
+class ClipAnnotator:
+    """Runs the detector over a saved clip and writes <stem>.boxes.json, so the
+    pages can draw boxes and confidence in step with the video."""
+
+    STEP, MAX_SAMPLES = 0.2, 600
+
+    def __init__(self, cfg: dict, clips_dir: Path):
+        self.cfg, self.dir = cfg, clips_dir
+        self.model: YOLO | None = None  # own copy: a YOLO model isn't safe to share between threads
+        self.lock = threading.Lock()
+        self.queued: set[str] = set()
+        self.failed: set[str] = set()
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="boxes")
+
+    def path(self, stem: str) -> Path:
+        return self.dir / f"{stem}.boxes.json"
+
+    def submit(self, stem: str) -> None:
+        with self.lock:
+            if stem in self.queued or stem in self.failed or self.path(stem).is_file():
+                return
+            self.queued.add(stem)
+        self.worker.submit(self._run, stem)
+
+    def _run(self, stem: str) -> None:
+        try:
+            if self.model is None:
+                self.model = YOLO(self.cfg["detection"]["model"])
+            clip = str(self.dir / f"{stem}.mp4")
+            probe = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                    "packet=pts_time", "-of", "csv=p=0", clip],
+                                   capture_output=True, text=True, timeout=60)
+            # Real frame times (the stream has no B-frames, so packet order = frame order).
+            times = [float(v) for v in (line.split(",")[0] for line in probe.stdout.split()) if v != "N/A"]
+            if not times:
+                raise ValueError("no video frames")
+            step = max(self.STEP, (times[-1] - times[0]) / self.MAX_SAMPLES)
+            cap = cv2.VideoCapture(clip)
+            frames, i, due = [], 0, times[0]
+            while cap.grab():
+                t = times[min(i, len(times) - 1)]
+                i += 1
+                if t < due:
+                    continue
+                ok, frame = cap.retrieve()
+                if not ok:
+                    continue
+                due = t + step - 0.001
+                h, w = frame.shape[:2]
+                frames.append({"t": round(t, 3), "d": [det_public(d, w, h) for d in detect(self.model, frame, self.cfg)]})
+            cap.release()
+            tmp = self.path(stem).with_suffix(".tmp")
+            tmp.write_text(json.dumps({"step": step, "frames": frames}))
+            tmp.replace(self.path(stem))
+        except Exception as e:
+            log(f"[boxes] {stem}: {e!r}")
+            with self.lock:
+                self.failed.add(stem)
+        finally:
+            with self.lock:
+                self.queued.discard(stem)
 
 
 # ---------------------------------------------------------------------------
@@ -972,7 +1087,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
     """remote=False: the full dashboard on localhost.
     remote=True: the phone's view over Tailscale — password required, only the
     incident page / live view / pictures / clips and the home-away switch. It
-    can't disarm the system or change alert settings."""
+    can't disarm the system or change alert settings. It can answer the
+    "was that really there?" question."""
     if remote:
         rem = cfg["remote"]
         allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
@@ -981,20 +1097,25 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
         port = cfg["dashboard"]["port"]
         allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
         expected_auth = None
-    remote_get = ("/incident/", "/api/incident/", "/clips/", "/snapshots/")
-    remote_get_exact = ("/video.mjpg", "/frame.jpg")
+    remote_get = ("/incident/", "/api/incident/", "/api/boxes/", "/clips/", "/snapshots/")
+    remote_get_exact = ("/video.mjpg", "/frame.jpg", "/api/live", "/overlay.js")
+
+    def set_feedback(value: dict) -> None:
+        store.feedback.set(value["stem"], value["correct"])
+
     setters = {"/api/arm": ("armed", state.set_armed),
                "/api/car-alerts": ("car_alerts", state.set_car_alerts),
                "/api/high-alert": ("high_alert", state.set_high_alert),
                "/api/mode": ("mode", state.set_mode),
                "/api/walkway-armed": ("walkway_armed", state.directions_setter("walkway_armed")),
-               "/api/walkway-high": ("walkway_high", state.directions_setter("walkway_high"))}
-    remote_post = ("/api/mode",)
+               "/api/walkway-high": ("walkway_high", state.directions_setter("walkway_high")),
+               "/api/feedback": ("feedback", set_feedback)}
+    remote_post = ("/api/mode", "/api/feedback")
 
     def recording_stems() -> set[str]:
         if not incidents:
             return set()
-        stems = {p.stem for p in incidents.pending}
+        stems = {p.stem for p in [*incidents.pending, *incidents.building]}
         if incidents.active:
             stems.add(incidents.active.stem)
         return stems
@@ -1070,6 +1191,24 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 return self._send(404, b"not found", "text/plain")
             if path in ("/", "/index.html"):
                 return self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
+            if path == "/overlay.js":
+                return self._send(200, (WEB_DIR / "overlay.js").read_bytes(), "text/javascript; charset=utf-8")
+            if path == "/api/live":
+                with state.lock:
+                    live = {k: state.snapshot[k] for k in ("detections", "frame")}
+                live.update(online=grabber.online, zones=zones_public)
+                return self._json(live)
+            if path.startswith("/api/boxes/") and incidents and incidents.annotator:
+                stem = unquote(path[len("/api/boxes/"):])
+                if not STEM_NAME.match(stem) or not (incidents.dir / f"{stem}.mp4").is_file():
+                    return self._json({"error": "not found"}, 404)
+                boxes = incidents.annotator.path(stem)
+                if boxes.is_file():
+                    return self._send(200, boxes.read_bytes(), "application/json")
+                if stem in incidents.annotator.failed:
+                    return self._json({"error": "could not read this clip"}, 404)
+                incidents.annotator.submit(stem)  # clips from before overlays existed
+                return self._json({"pending": True})
             if path.startswith("/incident/"):
                 if not STEM_NAME.match(unquote(path[len("/incident/"):])):
                     return self._send(404, b"not found", "text/plain")
@@ -1088,7 +1227,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                     snap = dict(state.snapshot, **state.public())
                 snap.update(online=grabber.online, zones=zones_public, now=time.time(),
                             recording=bool(incidents and incidents.active),
-                            storage=incidents.usage() if incidents else None)
+                            storage=incidents.usage() if incidents else None,
+                            feedback=store.feedback.counts())
                 return self._json(snap)
             if path == "/api/events":
                 return self._json(store.recent(30, recording_stems()))
@@ -1187,10 +1327,17 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 elif key in SystemState.DIRECTION_FILTERS:
                     if not SystemState.valid_directions(value):
                         raise ValueError
+                elif key == "feedback":
+                    if not (isinstance(value, dict) and set(value) == {"stem", "correct"}
+                            and isinstance(value["stem"], str) and STEM_NAME.match(value["stem"])
+                            and (value["correct"] is None or isinstance(value["correct"], bool))
+                            and store.find(value["stem"])):
+                        raise ValueError
                 elif not isinstance(value, bool):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
-                hint = ('"home"|"away"' if key == "mode" else
+                hint = ('{"stem": <existing alert>, "correct": true|false|null}' if key == "feedback" else
+                        '"home"|"away"' if key == "mode" else
                         '{"inbound": true|false, "outbound": true|false}'
                         if key in SystemState.DIRECTION_FILTERS else "true|false")
                 return self._json({"error": f"send {{\"{key}\": {hint}}}"}, 400)
@@ -1255,6 +1402,7 @@ def main() -> None:
         return one_shot(cfg, model, args)
 
     store = SnapshotStore(HERE / cfg["snapshots"]["save_dir"], cfg["snapshots"]["keep_last"])
+    store.feedback = FeedbackStore(HERE / "feedback.json")
     state = SystemState(cfg.get("armed_by_default", True))
     grabber = FrameGrabber(cfg["_rtsp_url"])
     grabber.start()
@@ -1267,6 +1415,7 @@ def main() -> None:
         segs.start()
         incidents = IncidentRecorder(rcfg, clips_dir, segs)
         store.clips_dir = clips_dir
+        incidents.annotator = ClipAnnotator(cfg, clips_dir)
         log(f"[clips] incident clips on: {incidents.pre:g}s before, {incidents.post:g}s after, "
             f"cap {rcfg.get('max_storage_gb', 50)} GB in {clips_dir}")
 
@@ -1359,9 +1508,7 @@ def main() -> None:
             h, w = frame.shape[:2]
             public = []
             for d in dets:
-                item = {"category": d.category, "conf": round(d.conf, 3),
-                        "box": [d.box[0] / w, d.box[1] / h, d.box[2] / w, d.box[3] / h],
-                        "zone": d.zone["label"] if d.zone else None}
+                item = det_public(d, w, h)
                 t = parking.track_for(d.box) if d.category == "Vehicle" else None
                 if t:
                     item["parking"] = {"status": t.status, "brand": t.brand, "brand_conf": round(t.brand_conf, 3),

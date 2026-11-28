@@ -83,8 +83,19 @@
   .now { margin-bottom: 14px; display: grid; gap: 6px; }
   .now div { display: flex; justify-content: space-between; font-size: 13px; }
   .now b { font-variant-numeric: tabular-nums; }
-  .event { display: grid; grid-template-columns: 84px 1fr; gap: 10px; align-items: center; padding: 6px; border-radius: 8px;
+  .event { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px; border-radius: 8px;
     color: inherit; text-decoration: none; }
+  .judge { display: flex; flex-direction: column; gap: 4px; }
+  .judge button, .modal .bar .judge button { width: 28px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid var(--line);
+    background: transparent; color: var(--muted); font: 700 13px/1 inherit; cursor: pointer; }
+  .judge button[data-v="true"].on { background: rgba(34,197,94,.18); border-color: var(--ok); color: var(--ok); }
+  .judge button[data-v="false"].on { background: rgba(239,68,68,.18); border-color: var(--armed); color: var(--armed); }
+  .event.false img, .event.false b { opacity: .45; }
+  .modal .bar .judge { flex-direction: row; align-items: center; color: var(--muted); font-size: 13px; }
+  .modal .vwrap { position: relative; aspect-ratio: 16 / 9; width: min(100%, 133.33vh); margin: 0 auto; background: #000; }
+  .modal .vwrap video { position: absolute; inset: 0; width: 100%; height: 100%; max-height: none; }
+  .modal .bar small { color: var(--muted); font-size: 12px; }
+  .modal .bar button.on { border-color: rgba(56,189,248,.6); background: rgba(56,189,248,.14); }
   .event:hover { background: rgba(255,255,255,.04); }
   .event img { width: 84px; height: 56px; object-fit: cover; border-radius: 6px; background: #000; }
   .event b { display: block; font-size: 13px; }
@@ -183,15 +194,16 @@
 <div class="modal" id="modal">
   <div class="card">
     <div id="modalMedia"></div>
-    <div class="bar"><b id="modalTitle"></b><a id="modalOpen" target="_blank">Open file</a><button id="modalClose">Close</button></div>
+    <div class="bar"><b id="modalTitle"></b><small id="modalStatus"></small><span class="judge" id="modalJudge"></span><button id="modalOverlay">Overlays</button><a id="modalOpen" target="_blank">Open file</a><button id="modalClose">Close</button></div>
   </div>
 </div>
 
+<script src="/overlay.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const CAT_COLOR = { Person: "var(--person)", Pet: "var(--pet)", Vehicle: "var(--car)" };
 const ZONE_COLOR = { Walkway: "var(--z-walkway)", Yard: "var(--z-yard)", Parking: "var(--z-parking)" };
-let armed = null, carAlerts = null, highAlert = null, mode = null, zonesDrawn = false;
+let armed = null, carAlerts = null, highAlert = null, mode = null, zonesDrawn = false, liveZones = [];
 
 // Overlay toggle (remembered per browser; fine if storage is unavailable)
 let showOverlay = true;
@@ -232,6 +244,7 @@ function label(d) {
 }
 
 function render(s) {
+  if (s.zones) liveZones = s.zones;
   if (!zonesDrawn && s.zones) drawZones(s.zones);
   if (s.frame && s.frame[0]) $("stage").style.aspectRatio = `${s.frame[0]} / ${s.frame[1]}`;
   $("boxes").innerHTML = (s.detections || []).map((d) => {
@@ -286,7 +299,8 @@ function render(s) {
     <div><span>Pets in zones</span><b>${count("Pet", true)}</b></div>
     <div><span>Cars in parking spot</span><b>${parked.length}</b></div>
     <div><span>Alerts</span><b>${armed ? (carAlerts ? "People, pets, cars" : "People, pets") : "Off (disarmed)"}</b></div>
-    <div><span>People alerts</span><b>${!armed ? "Off" : mode === "away" ? "Urgent (away)" : "High (home)"}</b></div>`;
+    <div><span>People alerts</span><b>${!armed ? "Off" : mode === "away" ? "Urgent (away)" : "High (home)"}</b></div>
+    <div><span>Your checks</span><b>${s.feedback ? `${s.feedback.right} right · ${s.feedback.wrong} false` : "–"}</b></div>`;
   $("recPill").classList.toggle("show", !!s.recording);
   if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB (oldest clips loop out; pictures stay)`;
 }
@@ -302,17 +316,39 @@ async function poll() {
   setTimeout(poll, 400);
 }
 
-let events = [];
+let events = [], modalLayer = null, modalStem = null;
+const judgeButtons = (e) => `<button data-v="true" title="Yes, it was really there" class="${e.feedback === true ? "on" : ""}">✓</button><button data-v="false" title="No, false alarm" class="${e.feedback === false ? "on" : ""}">✕</button>`;
+
+function renderEvents() {
+  $("events").innerHTML = events.length ? events.map((e, i) => {
+    const badge = e.recording ? `<span class="badge rec">REC</span>`
+      : e.clip ? `<span class="badge">${e.duration ? e.duration + "s" : "clip"}</span>` : "";
+    return `<div class="event${e.feedback === false ? " false" : ""}" data-i="${i}">
+      <div class="thumb"><img loading="lazy" src="/snapshots/${encodeURIComponent(e.file)}" alt="">${e.clip ? `<div class="play">▶</div>` : ""}</div>
+      <div><b>${esc(e.what)}${badge}</b><span>${esc(e.time)}</span></div>
+      <div class="judge">${judgeButtons(e)}</div></div>`;
+  }).join("") : `<div class="empty">No alerts yet.</div>`;
+}
+
+function renderModalJudge() {
+  const e = events.find((x) => x.stem === modalStem);
+  if (e) $("modalJudge").innerHTML = `Really there? ${judgeButtons(e)}`;
+}
+
+async function judge(e, want) {
+  const next = e.feedback === want ? null : want;  // tap again to undo
+  const r = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
+    body: JSON.stringify({ feedback: { stem: e.stem, correct: next } }) });
+  if (!r.ok) return;
+  e.feedback = next;
+  for (const x of events) if (x.stem === e.stem) x.feedback = next;
+  renderEvents(); renderModalJudge();
+}
+
 async function loadEvents() {
   try {
     events = await (await fetch("/api/events", { cache: "no-store" })).json();
-    $("events").innerHTML = events.length ? events.map((e, i) => {
-      const badge = e.recording ? `<span class="badge rec">REC</span>`
-        : e.clip ? `<span class="badge">${e.duration ? e.duration + "s" : "clip"}</span>` : "";
-      return `<div class="event" data-i="${i}">
-        <div class="thumb"><img loading="lazy" src="/snapshots/${encodeURIComponent(e.file)}" alt="">${e.clip ? `<div class="play">▶</div>` : ""}</div>
-        <div><b>${esc(e.what)}${badge}</b><span>${esc(e.time)}</span></div></div>`;
-    }).join("") : `<div class="empty">No alerts yet.</div>`;
+    renderEvents();
   } catch (e) {}
   setTimeout(loadEvents, 5000);
 }
@@ -321,17 +357,35 @@ $("events").onclick = (ev) => {
   const row = ev.target.closest(".event");
   if (!row) return;
   const e = events[+row.dataset.i];
+  const verdict = ev.target.closest(".judge button");
+  if (verdict) return judge(e, verdict.dataset.v === "true");
   const pic = "/snapshots/" + encodeURIComponent(e.file);
+  modalStem = e.stem; modalLayer = null;
+  $("modalStatus").textContent = "";
   if (e.clip) {
     const src = "/clips/" + encodeURIComponent(e.clip);
-    $("modalMedia").innerHTML = `<video src="${src}" poster="${pic}" controls autoplay playsinline></video>`;
+    $("modalMedia").innerHTML = `<div class="vwrap"><video src="${src}" controls autoplay muted playsinline preload="auto"></video></div>`;
+    modalLayer = TMOverlay.create($("modalMedia").firstElementChild);
+    modalLayer.zones(liveZones);
+    TMOverlay.follow($("modalMedia").querySelector("video"), modalLayer, e.stem, (m) => { $("modalStatus").textContent = m; });
     $("modalOpen").href = src;
   } else {
     $("modalMedia").innerHTML = `<img src="${pic}" alt="">`;
     $("modalOpen").href = pic;
   }
+  renderModalJudge(); applyModalOverlay();
   $("modalTitle").textContent = `${e.what} · ${e.time}${e.recording ? " · still recording" : e.clip ? "" : " · picture only"}`;
   $("modal").classList.add("show");
+};
+function applyModalOverlay() {
+  $("modalOverlay").hidden = !modalLayer;
+  $("modalOverlay").classList.toggle("on", showOverlay);
+  if (modalLayer) modalLayer.visible(showOverlay);
+}
+$("modalOverlay").onclick = () => { $("toggle").onclick(); applyModalOverlay(); };
+$("modalJudge").onclick = (ev) => {
+  const b = ev.target.closest("button"), e = events.find((x) => x.stem === modalStem);
+  if (b && e) judge(e, b.dataset.v === "true");
 };
 function closeModal() { $("modal").classList.remove("show"); $("modalMedia").innerHTML = ""; }
 $("modalClose").onclick = closeModal;
