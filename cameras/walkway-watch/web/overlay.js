@@ -12,12 +12,12 @@ window.TMOverlay = (() => {
     .tmo.hidden { display: none; }
     .tmo svg { position: absolute; inset: 0; width: 100%; height: 100%; }
     .tmo polygon { stroke-width: 1.5; vector-effect: non-scaling-stroke; fill-opacity: .07; stroke-opacity: .55; stroke-dasharray: 6 4; }
-    .tmo .z { position: absolute; transform: translate(-50%, -50%); opacity: .65; text-transform: uppercase; letter-spacing: .6px;
+    .tmo .z { position: absolute; transform: translate(-50%, -50%) scale(calc(1 / var(--z, 1))); opacity: .65; text-transform: uppercase; letter-spacing: .6px;
       font: 600 10px/1 -apple-system, system-ui, sans-serif; text-shadow: 0 1px 2px #000; white-space: nowrap; }
-    .tmo .b { position: absolute; border: 2px solid var(--c); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
-    .tmo .t { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; padding: 1px 5px; border-radius: 4px; background: var(--c);
+    .tmo .b { position: absolute; border: calc(2px / var(--z, 1)) solid var(--c); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.4); }
+    .tmo .t { position: absolute; left: -2px; bottom: 100%; margin-bottom: 2px; transform: scale(calc(1 / var(--z, 1))); transform-origin: 0 100%; padding: 1px 5px; border-radius: 4px; background: var(--c);
       color: #0b0d10; font: 700 11px/1.4 -apple-system, system-ui, sans-serif; white-space: nowrap; }
-    .tmo .b.top .t { bottom: auto; top: 0; left: 0; margin: 0; }`;
+    .tmo .b.top .t { bottom: auto; top: 0; left: 0; margin: 0; transform-origin: 0 0; }`;
   document.head.appendChild(style);
 
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -55,7 +55,7 @@ window.TMOverlay = (() => {
   }
 
   // Keeps a layer's boxes in step with a saved clip. Stops when the video is removed.
-  async function follow(video, layer, stem, status = () => {}) {
+  async function follow(video, layer, stem, status = () => {}, loaded = () => {}) {
     let data = null;
     for (let i = 0; i < 120 && video.isConnected; i++) {
       try {
@@ -69,8 +69,8 @@ window.TMOverlay = (() => {
     }
     if (!video.isConnected) return;
     if (!data) return status("Boxes aren't available for this clip.");
-    const seen = data.frames.some((f) => f.d.some((d) => d.category !== "Vehicle"));
-    status(seen ? "" : "A second pass over this clip found no person or pet.");
+    status("");
+    loaded(data);
     let last;
     const tick = () => {
       if (!video.isConnected) return;

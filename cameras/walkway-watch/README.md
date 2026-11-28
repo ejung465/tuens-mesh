@@ -66,8 +66,8 @@ they leave.
 - Mac banner → `http://localhost:8765/incident/<name>`
 - Phone push → `http://<tailscale_host>:8766/incident/<name>`. This phone
   view only answers Tailscale devices, needs the login in `remote:` (same as
-  go2rtc's), and can only view, switch Home/Away, and mark an alert right or
-  false. It can't disarm or change other settings.
+  go2rtc's), and can only view, switch Home/Away, mark an alert right or
+  false, and star it. It can't disarm, delete or change other settings.
 
 ## Overlays on clips, and "was that really there?"
 
@@ -83,6 +83,25 @@ Recent alerts list, the clip player, or on the alert page (including from the
 phone). Tap again to undo. Answers are stored in `feedback.json` and tallied
 under "Right now". They're a record only: they don't change detection yet.
 
+## Alert page tools
+
+Open an alert (notification, or **All tools** in the dashboard's clip player).
+
+| Tool | What it does |
+|---|---|
+| ‹ Older / Newer › | Step through alerts (arrow keys, or swipe above the player) |
+| Summary line | e.g. "Inbound, 8s on walkway" |
+| ⏮ ⏯ ⏭, ¼× to 2× | Frame stepping (`,` `.`) and playback speed |
+| Follow zoom | Zooms in and follows the person |
+| Trail | Draws where they walked, by their feet |
+| Best shot | The clearest view of them, with Save picture |
+| Confidence graph | Confidence and when they're visible; tap or drag to jump |
+| ☆ Star | The video is never deleted to make room |
+| Delete | Removes picture and video for good (two taps; Mac only; unstar first) |
+
+The summary, trail, zoom, graph and best shot come from the second pass over
+the clip. With several people, linking them frame to frame can mix them up.
+
 ## Incident clips (loop recording)
 
 ffmpeg keeps a rolling ~30s buffer of the camera in 2-second chunks
@@ -93,9 +112,11 @@ recording continues until nobody has been in a zone for 6s. The clip
 rounded out to whole 2-second chunks, so expect a few seconds extra.
 Incidents longer than 10 minutes are split.
 
-Videos are capped at `recording.max_storage_gb` (50 GB). Past that, the
-oldest videos are deleted first; their pictures stay (up to
-`snapshots.keep_last`, 5000). Clips play in the dashboard: click an alert.
+Videos are capped at `recording.max_storage_gb` (15 GB). Past that, the
+oldest videos are deleted first, except **starred** ones (`stars.json`) and the
+newest; their pictures stay (up to `snapshots.keep_last`, 5000; starred
+pictures are always kept). Starred videos count toward the 15 GB. Clips play in
+the dashboard: click an alert.
 Parking alerts are picture-only.
 
 ## Dashboard and the Tuens Mesh app

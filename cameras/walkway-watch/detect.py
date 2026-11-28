@@ -220,6 +220,34 @@ class FeedbackStore:
             return {"right": right, "wrong": len(self.items) - right}
 
 
+# Files that belong to a saved video (all removed together with it).
+CLIP_FILES = (".mp4", ".json", ".boxes.json", ".best.jpg")
+
+
+class StarStore:
+    """Starred alerts (stars.json): their video is never looped out."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        try:
+            self.items: set = set(json.loads(path.read_text()))
+        except (OSError, ValueError, TypeError):
+            self.items = set()
+
+    def has(self, stem: str) -> bool:
+        with self.lock:
+            return stem in self.items
+
+    def set(self, stem: str, on: bool) -> None:
+        with self.lock:
+            (self.items.add if on else self.items.discard)(stem)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(sorted(self.items), indent=1))
+            tmp.replace(self.path)
+        log(f"{'starred' if on else 'unstarred'} {stem}")
+
+
 class SnapshotStore:
     """Keeps the last N alert snapshots on disk, pruning older ones."""
 
@@ -232,24 +260,42 @@ class SnapshotStore:
 
         self.clips_dir: Path | None = None  # set when incident recording is on
         self.feedback: FeedbackStore | None = None
+        self.stars: StarStore | None = None
 
     def save(self, jpeg_bytes: bytes, label: str) -> Path:
         path = self.dir / f"{time.strftime('%Y%m%d-%H%M%S')}_{label}.jpg"
         path.write_bytes(jpeg_bytes)
         files = sorted(self.dir.glob("*.jpg"), key=lambda p: p.stat().st_mtime)
         for p in files[: max(0, len(files) - self.keep_last)]:
-            p.unlink(missing_ok=True)
-            if self.clips_dir:  # a clip never outlives its picture
-                for ext in (".mp4", ".json"):
-                    (self.clips_dir / (p.stem + ext)).unlink(missing_ok=True)
+            if not (self.stars and self.stars.has(p.stem)):
+                self.delete(p.stem)
         return path
+
+    def delete(self, stem: str) -> None:
+        """Remove an alert: picture, video and everything derived from it."""
+        (self.dir / f"{stem}.jpg").unlink(missing_ok=True)
+        if self.clips_dir:  # a clip never outlives its picture
+            for ext in CLIP_FILES:
+                (self.clips_dir / (stem + ext)).unlink(missing_ok=True)
+        if self.feedback and self.feedback.get(stem) is not None:
+            self.feedback.set(stem, None)
+
+    def stems(self) -> list[str]:
+        return sorted(p.stem for p in self.dir.glob("*.jpg") if self.NAME.match(p.name))
+
+    def neighbors(self, stem: str) -> dict:
+        all_stems = self.stems()
+        older = [x for x in all_stems if x < stem]
+        newer = [x for x in all_stems if x > stem]
+        return {"older": older[-1] if older else None, "newer": newer[0] if newer else None}
 
     def describe(self, p: Path, recording_stems: set[str] = frozenset()) -> dict:
         stamp, _, rest = p.stem.partition("_")
         when = time.strptime(stamp, "%Y%m%d-%H%M%S")
         item = {"file": p.name, "stem": p.stem, "time": time.strftime("%Y-%m-%d %H:%M:%S", when),
                 "what": rest.replace("_", " ").replace("-", " ").title(), "clip": None,
-                "feedback": self.feedback.get(p.stem) if self.feedback else None}
+                "feedback": self.feedback.get(p.stem) if self.feedback else None,
+                "starred": bool(self.stars and self.stars.has(p.stem))}
         if self.clips_dir:
             clip, meta = self.clips_dir / (p.stem + ".mp4"), self.clips_dir / (p.stem + ".json")
             if clip.is_file():
@@ -262,8 +308,9 @@ class SnapshotStore:
                 item["recording"] = True
         return item
 
-    def recent(self, n: int = 30, recording_stems: set[str] = frozenset()) -> list[dict]:
-        files = sorted((p for p in self.dir.glob("*.jpg") if self.NAME.match(p.name)), reverse=True)[:n]
+    def recent(self, n: int = 30, recording_stems: set[str] = frozenset(), starred_only: bool = False) -> list[dict]:
+        files = sorted((p for p in self.dir.glob("*.jpg") if self.NAME.match(p.name)
+                        and (not starred_only or (self.stars and self.stars.has(p.stem)))), reverse=True)[:n]
         return [self.describe(p, recording_stems) for p in files]
 
     def find(self, stem: str, recording_stems: set[str] = frozenset()) -> dict | None:
@@ -432,7 +479,8 @@ class IncidentRecorder:
         self.pre = float(rcfg.get("pre_seconds", 3))
         self.post = float(rcfg.get("post_seconds", 6))
         self.max_len = float(rcfg.get("max_clip_seconds", 600))
-        self.max_bytes = float(rcfg.get("max_storage_gb", 50)) * 1024 ** 3
+        self.max_bytes = float(rcfg.get("max_storage_gb", 15)) * 1024 ** 3
+        self.stars: StarStore | None = None
         self.dir = clips_dir
         self.dir.mkdir(parents=True, exist_ok=True)
         self.segs = segs
@@ -519,17 +567,22 @@ class IncidentRecorder:
     def _enforce_cap(self) -> None:
         clips = sorted(self.dir.glob("*.mp4"), key=lambda p: p.name)  # names start with the date
         total = sum(p.stat().st_size for p in clips)
-        while clips and total > self.max_bytes:
-            old = clips.pop(0)
+        # Oldest first. Starred videos and the newest one are never removed.
+        for old in clips[:-1]:
+            if total <= self.max_bytes:
+                break
+            if self.stars and self.stars.has(old.stem):
+                continue
             total -= old.stat().st_size
-            old.unlink(missing_ok=True)
-            (self.dir / f"{old.stem}.json").unlink(missing_ok=True)
-            (self.dir / f"{old.stem}.boxes.json").unlink(missing_ok=True)
+            for ext in CLIP_FILES:
+                (self.dir / (old.stem + ext)).unlink(missing_ok=True)
             log(f"[clips] storage cap reached, deleted oldest video {old.name} (picture kept)")
 
     def usage(self) -> dict:
         used = sum(p.stat().st_size for p in self.dir.glob("*.mp4"))
-        return {"used_gb": round(used / 1024 ** 3, 2), "cap_gb": round(self.max_bytes / 1024 ** 3, 1)}
+        starred = sum(p.stat().st_size for p in self.dir.glob("*.mp4") if self.stars and self.stars.has(p.stem))
+        return {"used_gb": round(used / 1024 ** 3, 2), "cap_gb": round(self.max_bytes / 1024 ** 3, 1),
+                "starred_gb": round(starred / 1024 ** 3, 2)}
 
 
 # ---------------------------------------------------------------------------
@@ -573,6 +626,9 @@ def detect(model: YOLO, frame: np.ndarray, cfg: dict) -> list[Detection]:
                 continue
             # far-away cars across the street are small; never count those as parked here
             if z["type"] == "parking" and (x2 - x1) / w < min_car_w:
+                continue
+            # optional per-zone floor, for spots with false alarms (swaying grass)
+            if float(box.conf[0]) < z.get("min_confidence", 0.0):
                 continue
             if point_in_polygon(fx, fy, z["polygon"]):
                 zone = z
@@ -628,11 +684,88 @@ def det_public(d: Detection, w: int, h: int) -> dict:
             "zone": d.zone["label"] if d.zone else None}
 
 
+def link_tracks(frames: list[dict], max_jump: float = 0.15, max_gap: float = 1.5) -> None:
+    """Give each person/pet detection an "id" that carries from one sampled
+    frame to the next (nearest feet), for the trail and follow-zoom."""
+    live: dict[int, tuple] = {}  # id -> (category, x, y, t)
+    next_id = 0
+    for f in frames:
+        subjects = [d for d in f["d"] if d["category"] != "Vehicle"]
+        feet = [((d["box"][0] + d["box"][2]) / 2, d["box"][3]) for d in subjects]
+        pairs = []
+        for i, d in enumerate(subjects):
+            for tid, (cat, x, y, t) in live.items():
+                dist = ((feet[i][0] - x) ** 2 + (feet[i][1] - y) ** 2) ** 0.5
+                if cat == d["category"] and f["t"] - t <= max_gap and dist <= max_jump:
+                    pairs.append((dist, i, tid))
+        used: set = set()
+        for _, i, tid in sorted(pairs):
+            if "id" not in subjects[i] and tid not in used:
+                subjects[i]["id"] = tid
+                used.add(tid)
+        for i, d in enumerate(subjects):
+            if "id" not in d:
+                d["id"], next_id = next_id, next_id + 1
+            live[d["id"]] = (d["category"], feet[i][0], feet[i][1], f["t"])
+
+
+def summarize_clip(frames: list[dict], step: float, min_move: float) -> dict:
+    """The "Inbound, 8s on walkway" line, plus which tracks were in a zone."""
+    zoned: dict[int, int] = {}  # id -> samples spent in a zone
+    for f in frames:
+        for d in f["d"]:
+            if d.get("id") is not None and d["zone"]:
+                zoned[d["id"]] = zoned.get(d["id"], 0) + 1
+    category = "Person" if any(d["category"] == "Person" and d["zone"] for f in frames for d in f["d"]) else "Pet"
+    seconds, people = {}, 0
+    for label in ("Walkway", "Yard"):
+        hits = sum(1 for f in frames if any(d["category"] == category and d["zone"] == label for d in f["d"]))
+        if hits:
+            seconds[label] = max(1, round(hits * step))
+    walkers: dict[int, WalkwayTrack] = {}
+    directions: list[str] = []
+    for f in frames:
+        people = max(people, sum(1 for d in f["d"] if d["category"] == "Person" and d["zone"]))
+        for d in f["d"]:
+            if d["category"] == category and d["zone"] == "Walkway":
+                walker = walkers.setdefault(d["id"], WalkwayTrack(min_move, 3.0))
+                way = walker.update([((d["box"][0] + d["box"][2]) / 2, d["box"][3])], f["t"])
+                if way and (not directions or directions[-1] != way):
+                    directions.append(way)
+    if not seconds:
+        text = "A second look found no person or pet in a zone"
+    else:
+        parts = []
+        if "Walkway" in seconds:
+            way = ", then ".join(directions[:3])
+            parts.append((way.capitalize() + ", " if way else "") + f"{seconds['Walkway']}s on walkway")
+        if "Yard" in seconds:
+            parts.append(f"{seconds['Yard']}s in yard")
+        who = f"{people} people" if people > 1 else "Pet" if category == "Pet" else ""
+        text = " · ".join(([who] if who else []) + parts)
+    primary = max(zoned, key=zoned.get) if zoned else None
+    return {"summary": text, "zoned_ids": sorted(zoned), "primary": primary}
+
+
+def shot_score(frame: np.ndarray, d: Detection) -> tuple[float, np.ndarray]:
+    """How good a picture of the subject this is (sure, big, sharp, not cut off), and the crop."""
+    h, w = frame.shape[:2]
+    x1, y1, x2, y2 = d.box
+    pad_x, pad_y = (x2 - x1) * 0.2, (y2 - y1) * 0.12
+    crop = frame[max(0, int(y1 - pad_y)):min(h, int(y2 + pad_y)), max(0, int(x1 - pad_x)):min(w, int(x2 + pad_x))]
+    gray = cv2.cvtColor(cv2.resize(crop, (max(1, crop.shape[1] * 240 // max(1, crop.shape[0])), 240)),
+                        cv2.COLOR_BGR2GRAY)
+    sharp = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+    cut = x1 <= 2 or y1 <= 2 or x2 >= w - 2 or y2 >= h - 2
+    return d.conf * min((y2 - y1) / h, 0.6) * (sharp / (sharp + 60)) * (0.5 if cut else 1.0), crop
+
+
 class ClipAnnotator:
     """Runs the detector over a saved clip and writes <stem>.boxes.json, so the
     pages can draw boxes and confidence in step with the video."""
 
     STEP, MAX_SAMPLES = 0.2, 600
+    VERSION = '{"v": 2,'  # older files are redone when opened
 
     def __init__(self, cfg: dict, clips_dir: Path):
         self.cfg, self.dir = cfg, clips_dir
@@ -645,9 +778,19 @@ class ClipAnnotator:
     def path(self, stem: str) -> Path:
         return self.dir / f"{stem}.boxes.json"
 
+    def best_path(self, stem: str) -> Path:
+        return self.dir / f"{stem}.best.jpg"
+
+    def ready(self, stem: str) -> bool:
+        try:
+            with open(self.path(stem)) as f:
+                return f.read(len(self.VERSION)) == self.VERSION
+        except OSError:
+            return False
+
     def submit(self, stem: str) -> None:
         with self.lock:
-            if stem in self.queued or stem in self.failed or self.path(stem).is_file():
+            if stem in self.queued or stem in self.failed or self.ready(stem):
                 return
             self.queued.add(stem)
         self.worker.submit(self._run, stem)
@@ -667,6 +810,7 @@ class ClipAnnotator:
             step = max(self.STEP, (times[-1] - times[0]) / self.MAX_SAMPLES)
             cap = cv2.VideoCapture(clip)
             frames, i, due = [], 0, times[0]
+            best_rank, best = None, None  # (in a zone, is a person, score), (crop, time)
             while cap.grab():
                 t = times[min(i, len(times) - 1)]
                 i += 1
@@ -677,10 +821,25 @@ class ClipAnnotator:
                     continue
                 due = t + step - 0.001
                 h, w = frame.shape[:2]
-                frames.append({"t": round(t, 3), "d": [det_public(d, w, h) for d in detect(self.model, frame, self.cfg)]})
+                dets = detect(self.model, frame, self.cfg)
+                for d in dets:
+                    if d.category != "Vehicle":
+                        score, crop = shot_score(frame, d)
+                        rank = (d.zone is not None, d.category == "Person", score)
+                        if best_rank is None or rank > best_rank:
+                            best_rank, best = rank, (crop.copy(), round(t, 3))
+                frames.append({"t": round(t, 3), "d": [det_public(d, w, h) for d in dets]})
             cap.release()
+            link_tracks(frames)
+            min_move = float(self.cfg["alerts"]["walkway_direction"]["min_move"])
+            out = {"v": 2, "step": step, **summarize_clip(frames, step, min_move),
+                   "best": best[1] if best else None, "pts": [round(v, 3) for v in times], "frames": frames}
+            if not (self.dir / f"{stem}.mp4").is_file():
+                return  # deleted while we were working
+            if best:
+                self.best_path(stem).write_bytes(to_jpeg(best[0], 92))
             tmp = self.path(stem).with_suffix(".tmp")
-            tmp.write_text(json.dumps({"step": step, "frames": frames}))
+            tmp.write_text(json.dumps(out))
             tmp.replace(self.path(stem))
         except Exception as e:
             log(f"[boxes] {stem}: {e!r}")
@@ -1087,8 +1246,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
     """remote=False: the full dashboard on localhost.
     remote=True: the phone's view over Tailscale — password required, only the
     incident page / live view / pictures / clips and the home-away switch. It
-    can't disarm the system or change alert settings. It can answer the
-    "was that really there?" question."""
+    can't disarm the system, change alert settings or delete anything. It can
+    answer the "was that really there?" question and star a video."""
     if remote:
         rem = cfg["remote"]
         allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
@@ -1097,11 +1256,21 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
         port = cfg["dashboard"]["port"]
         allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
         expected_auth = None
-    remote_get = ("/incident/", "/api/incident/", "/api/boxes/", "/clips/", "/snapshots/")
+    remote_get = ("/incident/", "/api/incident/", "/api/boxes/", "/api/bestshot/", "/clips/", "/snapshots/")
     remote_get_exact = ("/video.mjpg", "/frame.jpg", "/api/live", "/overlay.js")
 
     def set_feedback(value: dict) -> None:
         store.feedback.set(value["stem"], value["correct"])
+
+    def set_star(value: dict) -> None:
+        store.stars.set(value["stem"], value["on"])
+
+    def delete_alert(stem: str) -> None:
+        store.delete(stem)
+        log(f"deleted alert {stem}")
+
+    def known(stem) -> bool:
+        return isinstance(stem, str) and bool(STEM_NAME.match(stem)) and store.find(stem) is not None
 
     setters = {"/api/arm": ("armed", state.set_armed),
                "/api/car-alerts": ("car_alerts", state.set_car_alerts),
@@ -1109,8 +1278,10 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                "/api/mode": ("mode", state.set_mode),
                "/api/walkway-armed": ("walkway_armed", state.directions_setter("walkway_armed")),
                "/api/walkway-high": ("walkway_high", state.directions_setter("walkway_high")),
-               "/api/feedback": ("feedback", set_feedback)}
-    remote_post = ("/api/mode", "/api/feedback")
+               "/api/feedback": ("feedback", set_feedback),
+               "/api/star": ("star", set_star),
+               "/api/delete": ("delete", delete_alert)}
+    remote_post = ("/api/mode", "/api/feedback", "/api/star")
 
     def recording_stems() -> set[str]:
         if not incidents:
@@ -1203,12 +1374,18 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 if not STEM_NAME.match(stem) or not (incidents.dir / f"{stem}.mp4").is_file():
                     return self._json({"error": "not found"}, 404)
                 boxes = incidents.annotator.path(stem)
-                if boxes.is_file():
+                if incidents.annotator.ready(stem):
                     return self._send(200, boxes.read_bytes(), "application/json")
                 if stem in incidents.annotator.failed:
                     return self._json({"error": "could not read this clip"}, 404)
                 incidents.annotator.submit(stem)  # clips from before overlays existed
                 return self._json({"pending": True})
+            if path.startswith("/api/bestshot/") and incidents and incidents.annotator:
+                stem = unquote(path[len("/api/bestshot/"):])
+                f = incidents.annotator.best_path(stem) if STEM_NAME.match(stem) else None
+                if f is None or not f.is_file():
+                    return self._send(404, b"not found", "text/plain")
+                return self._send(200, f.read_bytes(), "image/jpeg")
             if path.startswith("/incident/"):
                 if not STEM_NAME.match(unquote(path[len("/incident/"):])):
                     return self._send(404, b"not found", "text/plain")
@@ -1220,7 +1397,7 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                     return self._json({"error": "not found"}, 404)
                 with state.lock:
                     item.update(mode=state.mode, armed=state.armed)
-                item.update(online=grabber.online, remote=remote)
+                item.update(online=grabber.online, remote=remote, **store.neighbors(stem))
                 return self._json(item)
             if path == "/api/state":
                 with state.lock:
@@ -1231,7 +1408,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                             feedback=store.feedback.counts())
                 return self._json(snap)
             if path == "/api/events":
-                return self._json(store.recent(30, recording_stems()))
+                starred = urlsplit(self.path).query == "starred=1"
+                return self._json(store.recent(200 if starred else 30, recording_stems(), starred))
             if path.startswith("/clips/") and incidents:
                 name = unquote(path[len("/clips/"):])
                 f = incidents.dir / name
@@ -1333,10 +1511,19 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                             and (value["correct"] is None or isinstance(value["correct"], bool))
                             and store.find(value["stem"])):
                         raise ValueError
+                elif key == "star":
+                    if not (isinstance(value, dict) and set(value) == {"stem", "on"}
+                            and isinstance(value["on"], bool) and known(value["stem"])):
+                        raise ValueError
+                elif key == "delete":
+                    if not known(value) or value in recording_stems() or store.stars.has(value):
+                        raise ValueError
                 elif not isinstance(value, bool):
                     raise ValueError
             except (ValueError, KeyError, TypeError):
-                hint = ('{"stem": <existing alert>, "correct": true|false|null}' if key == "feedback" else
+                hint = ('{"stem": <existing alert>, "on": true|false}' if key == "star" else
+                        '<existing alert that is not starred or still recording>' if key == "delete" else
+                        '{"stem": <existing alert>, "correct": true|false|null}' if key == "feedback" else
                         '"home"|"away"' if key == "mode" else
                         '{"inbound": true|false, "outbound": true|false}'
                         if key in SystemState.DIRECTION_FILTERS else "true|false")
@@ -1403,6 +1590,7 @@ def main() -> None:
 
     store = SnapshotStore(HERE / cfg["snapshots"]["save_dir"], cfg["snapshots"]["keep_last"])
     store.feedback = FeedbackStore(HERE / "feedback.json")
+    store.stars = StarStore(HERE / "stars.json")
     state = SystemState(cfg.get("armed_by_default", True))
     grabber = FrameGrabber(cfg["_rtsp_url"])
     grabber.start()
@@ -1416,8 +1604,10 @@ def main() -> None:
         incidents = IncidentRecorder(rcfg, clips_dir, segs)
         store.clips_dir = clips_dir
         incidents.annotator = ClipAnnotator(cfg, clips_dir)
+        incidents.stars = store.stars
+        incidents.worker.submit(incidents._enforce_cap)  # apply a lowered cap right away
         log(f"[clips] incident clips on: {incidents.pre:g}s before, {incidents.post:g}s after, "
-            f"cap {rcfg.get('max_storage_gb', 50)} GB in {clips_dir}")
+            f"cap {rcfg.get('max_storage_gb', 15)} GB in {clips_dir}")
 
     server = ThreadingHTTPServer(("127.0.0.1", cfg["dashboard"]["port"]),
                                  make_handler(cfg, state, grabber, store, incidents))

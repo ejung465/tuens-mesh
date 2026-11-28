@@ -85,6 +85,14 @@
   .now b { font-variant-numeric: tabular-nums; }
   .event { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 6px; border-radius: 8px;
     color: inherit; text-decoration: none; }
+  .aside-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .aside-head h2 { margin: 0; }
+  .aside-head button { border: 1px solid var(--line); background: transparent; color: var(--muted); border-radius: 999px; padding: 4px 10px;
+    font: 600 12px/1 inherit; cursor: pointer; }
+  .aside-head button.on, .modal .bar button.starred { border-color: rgba(250,204,21,.6); background: rgba(250,204,21,.14); color: var(--person); }
+  .thumb .starbtn { position: absolute; z-index: 1; top: 3px; left: 3px; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 6px;
+    background: rgba(11,13,16,.72); color: #fff; font-size: 13px; line-height: 22px; cursor: pointer; }
+  .thumb .starbtn.on { color: var(--person); }
   .judge { display: flex; flex-direction: column; gap: 4px; }
   .judge button, .modal .bar .judge button { width: 28px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid var(--line);
     background: transparent; color: var(--muted); font: 700 13px/1 inherit; cursor: pointer; }
@@ -184,7 +192,7 @@
     </div>
     <h2>Right now</h2>
     <div class="now" id="now"></div>
-    <h2>Recent alerts</h2>
+    <div class="aside-head"><h2 id="eventsTitle">Recent alerts</h2><button id="starFilter" title="Show only starred alerts">★ Starred</button></div>
     <div id="events"><div class="empty">No alerts yet.</div></div>
     <div class="storage" id="storage"></div>
     <div class="soon"><b>Tuens Mesh intro version.</b> More features and a more complete security system are coming soon.</div>
@@ -194,7 +202,7 @@
 <div class="modal" id="modal">
   <div class="card">
     <div id="modalMedia"></div>
-    <div class="bar"><b id="modalTitle"></b><small id="modalStatus"></small><span class="judge" id="modalJudge"></span><button id="modalOverlay">Overlays</button><a id="modalOpen" target="_blank">Open file</a><button id="modalClose">Close</button></div>
+    <div class="bar"><b id="modalTitle"></b><small id="modalStatus"></small><span class="judge" id="modalJudge"></span><button id="modalStar">☆ Star</button><button id="modalOverlay">Overlays</button><a id="modalFull">All tools</a><a id="modalOpen" target="_blank">Open file</a><button id="modalClose">Close</button></div>
   </div>
 </div>
 
@@ -302,7 +310,8 @@ function render(s) {
     <div><span>People alerts</span><b>${!armed ? "Off" : mode === "away" ? "Urgent (away)" : "High (home)"}</b></div>
     <div><span>Your checks</span><b>${s.feedback ? `${s.feedback.right} right · ${s.feedback.wrong} false` : "–"}</b></div>`;
   $("recPill").classList.toggle("show", !!s.recording);
-  if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB (oldest clips loop out; pictures stay)`;
+  if (s.storage) $("storage").textContent = `Video storage: ${s.storage.used_gb} of ${s.storage.cap_gb} GB, starred ${s.storage.starred_gb} GB. Oldest unstarred videos loop out; pictures stay.`
+    + (s.storage.starred_gb > 0.8 * s.storage.cap_gb ? " Starred videos are nearly filling the space: unstar some." : "");
 }
 
 async function poll() {
@@ -324,11 +333,41 @@ function renderEvents() {
     const badge = e.recording ? `<span class="badge rec">REC</span>`
       : e.clip ? `<span class="badge">${e.duration ? e.duration + "s" : "clip"}</span>` : "";
     return `<div class="event${e.feedback === false ? " false" : ""}" data-i="${i}">
-      <div class="thumb"><img loading="lazy" src="/snapshots/${encodeURIComponent(e.file)}" alt="">${e.clip ? `<div class="play">▶</div>` : ""}</div>
+      <div class="thumb"><button class="starbtn${e.starred ? " on" : ""}" title="Star: never delete this video">${e.starred ? "★" : "☆"}</button><img loading="lazy" src="/snapshots/${encodeURIComponent(e.file)}" alt="">${e.clip ? `<div class="play">▶</div>` : ""}</div>
       <div><b>${esc(e.what)}${badge}</b><span>${esc(e.time)}</span></div>
       <div class="judge">${judgeButtons(e)}</div></div>`;
-  }).join("") : `<div class="empty">No alerts yet.</div>`;
+  }).join("") : `<div class="empty">${starredOnly ? "No starred alerts yet. Tap ☆ on one to keep it." : "No alerts yet."}</div>`;
 }
+
+let starredOnly = false;
+function renderModalStar() {
+  const e = events.find((x) => x.stem === modalStem);
+  $("modalStar").textContent = e && e.starred ? "★ Starred" : "☆ Star";
+  $("modalStar").classList.toggle("starred", !!(e && e.starred));
+}
+async function star(e) {
+  const on = !e.starred;
+  const r = await fetch("/api/star", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
+    body: JSON.stringify({ star: { stem: e.stem, on } }) });
+  if (!r.ok) return;
+  e.starred = on;
+  for (const x of events) if (x.stem === e.stem) x.starred = on;
+  renderEvents(); renderModalStar();
+}
+async function fetchEvents() {
+  const wanted = starredOnly;
+  const list = await (await fetch("/api/events" + (wanted ? "?starred=1" : ""), { cache: "no-store" })).json();
+  if (wanted !== starredOnly) return;  // the filter changed while we were asking
+  events = list;
+  renderEvents();
+}
+$("starFilter").onclick = () => {
+  starredOnly = !starredOnly;
+  $("starFilter").classList.toggle("on", starredOnly);
+  $("eventsTitle").textContent = starredOnly ? "Starred" : "Recent alerts";
+  fetchEvents().catch(() => {});
+};
+$("modalStar").onclick = () => { const e = events.find((x) => x.stem === modalStem); if (e) star(e); };
 
 function renderModalJudge() {
   const e = events.find((x) => x.stem === modalStem);
@@ -347,8 +386,7 @@ async function judge(e, want) {
 
 async function loadEvents() {
   try {
-    events = await (await fetch("/api/events", { cache: "no-store" })).json();
-    renderEvents();
+    await fetchEvents();
   } catch (e) {}
   setTimeout(loadEvents, 5000);
 }
@@ -357,6 +395,7 @@ $("events").onclick = (ev) => {
   const row = ev.target.closest(".event");
   if (!row) return;
   const e = events[+row.dataset.i];
+  if (ev.target.closest(".starbtn")) return star(e);
   const verdict = ev.target.closest(".judge button");
   if (verdict) return judge(e, verdict.dataset.v === "true");
   const pic = "/snapshots/" + encodeURIComponent(e.file);
@@ -373,7 +412,8 @@ $("events").onclick = (ev) => {
     $("modalMedia").innerHTML = `<img src="${pic}" alt="">`;
     $("modalOpen").href = pic;
   }
-  renderModalJudge(); applyModalOverlay();
+  renderModalJudge(); renderModalStar(); applyModalOverlay();
+  $("modalFull").href = "/incident/" + encodeURIComponent(e.stem);
   $("modalTitle").textContent = `${e.what} · ${e.time}${e.recording ? " · still recording" : e.clip ? "" : " · picture only"}`;
   $("modal").classList.add("show");
 };

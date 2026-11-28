@@ -25,6 +25,7 @@ cameras/walkway-watch/config.yaml
 cameras/walkway-watch/snapshots/
 cameras/walkway-watch/state.json
 cameras/walkway-watch/feedback.json
+cameras/walkway-watch/stars.json
 cameras/walkway-watch/clips/
 cameras/walkway-watch/phone-shortcuts.txt
 cameras/TuensMeshApp/build/

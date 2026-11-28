@@ -6,7 +6,7 @@
 <title>Tuens Mesh · Alert</title>
 <style>
   :root { --bg: #0b0d10; --panel: #14181d; --line: #252b33; --text: #e8ebef; --muted: #8b95a3;
-    --armed: #ef4444; --ok: #22c55e; --away: #f97316; --home: #38bdf8; }
+    --armed: #ef4444; --ok: #22c55e; --away: #f97316; --home: #38bdf8; --star: #facc15; --series: #c98500; }
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
     padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
@@ -17,35 +17,64 @@
   .seg button { border: 0; background: transparent; color: var(--muted); font: 600 13px/1 inherit; padding: 8px 12px; cursor: pointer; }
   .seg button.on[data-mode="home"] { background: rgba(56,189,248,.16); color: var(--home); }
   .seg button.on[data-mode="away"] { background: rgba(249,115,22,.16); color: var(--away); }
-  .title { padding: 14px 16px 4px; }
+  button.pill, a.pill { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 999px;
+    padding: 7px 13px; font: 600 13px/1 -apple-system, system-ui, sans-serif; cursor: pointer; text-decoration: none; }
+  button.pill:disabled { opacity: .35; cursor: default; }
+  button.pill.on { border-color: rgba(56,189,248,.6); background: rgba(56,189,248,.14); }
+  button.pill.starred { border-color: rgba(250,204,21,.6); background: rgba(250,204,21,.14); color: var(--star); }
+  button.pill.danger { border-color: var(--armed); background: rgba(239,68,68,.18); color: var(--armed); }
+  .nav { display: flex; align-items: center; gap: 10px; padding: 12px 16px 2px; }
+  .title { flex: 1; text-align: center; min-width: 0; }
   .title b { font-size: 20px; display: block; }
   .title span { color: var(--muted); font-size: 13px; }
-  main { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px 16px 20px; }
+  .summary { text-align: center; font-weight: 600; padding: 4px 16px 0; min-height: 25px; }
+  .row { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; padding: 8px 16px 0; }
+  .row b { font-size: 14px; }
+  .row small { color: var(--muted); font-size: 12px; }
+  #verdict button[data-v="true"].on { background: rgba(34,197,94,.18); border-color: var(--ok); color: var(--ok); }
+  #verdict button[data-v="false"].on { background: rgba(239,68,68,.18); border-color: var(--armed); color: var(--armed); }
+  [hidden] { display: none !important; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding: 12px 16px 20px; align-items: start; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
   .card h2 { display: flex; align-items: center; gap: 8px; margin: 0; padding: 10px 12px; font-size: 13px; font-weight: 600;
     text-transform: uppercase; letter-spacing: .6px; color: var(--muted); }
-  .media { position: relative; aspect-ratio: 16 / 9; background: #000; }
-  .media img, .media video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .card h2 small { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; text-align: right; }
+  .media { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
+  .media > img, .media > video, .zoomer > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  .zoomer { position: absolute; inset: 0; transform-origin: 0 0; }
+  .trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+  .trail polyline, .trail line { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
+  .shot { position: absolute; inset: 0; z-index: 3; background: #000; }
+  .shot img { width: 100%; height: 100%; object-fit: contain; }
+  .shot .row { position: absolute; left: 0; right: 0; bottom: 8px; padding: 0; }
   .live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(34,197,94,.2); }
   .live-dot.off { background: #64748b; box-shadow: none; }
   .note { position: absolute; left: 10px; bottom: 10px; right: 10px; padding: 8px 10px; border-radius: 8px; background: rgba(11,13,16,.78);
     font-size: 13px; display: flex; align-items: center; gap: 8px; }
   .note i { width: 8px; height: 8px; border-radius: 50%; background: var(--armed); flex: none; animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .25; } }
+  .tools { padding: 10px 12px 12px; display: grid; gap: 10px; }
+  .tools .row { justify-content: flex-start; padding: 0; gap: 6px; }
+  .tools button.pill { padding: 7px 11px; }
+  .gap { width: 8px; }
+  @media (max-width: 420px) { .tools button.pill { padding: 7px 9px; } .gap { width: 0; } .tools .row { gap: 4px; } }
+  .chart-label { color: var(--muted); font-size: 12px; margin-bottom: 4px; display: flex; justify-content: space-between; }
+  .chart { position: relative; touch-action: none; cursor: crosshair; margin-left: 34px; }
+  .chart svg { display: block; width: 100%; }
+  .chart .conf { height: 66px; overflow: visible; }
+  .chart .seen { height: 10px; margin-top: 18px; background: rgba(255,255,255,.06); border-radius: 3px; }
+  .chart .grid { stroke: var(--line); stroke-width: 1; vector-effect: non-scaling-stroke; }
+  .chart .line { fill: none; stroke: var(--series); stroke-width: 2; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .area { fill: var(--series); fill-opacity: .1; }
+  .yl { position: absolute; right: calc(100% + 6px); transform: translateY(-50%); color: var(--muted); font-size: 11px; }
+  .seen-label { color: var(--muted); font-size: 11px; position: absolute; left: 0; top: 69px; }
+  .head { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--text); pointer-events: none; }
+  .tip { position: absolute; bottom: 100%; transform: translateX(-50%); background: #000; border: 1px solid var(--line); border-radius: 6px;
+    padding: 3px 7px; font-size: 12px; white-space: nowrap; pointer-events: none; }
   .foot { padding: 0 16px 20px; color: var(--muted); font-size: 12px; }
   .foot a { color: var(--text); }
-  .card h2 small { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; text-align: right; }
-  .verdict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 16px 0; }
-  .verdict b { font-size: 14px; margin-right: 4px; }
-  .verdict button, .pill { border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 999px;
-    padding: 7px 14px; font: 600 13px/1 inherit; cursor: pointer; }
-  .verdict button[data-v="true"].on { background: rgba(34,197,94,.18); border-color: var(--ok); color: var(--ok); }
-  .verdict button[data-v="false"].on { background: rgba(239,68,68,.18); border-color: var(--armed); color: var(--armed); }
-  .verdict small { color: var(--muted); font-size: 12px; }
-  .pill { padding: 6px 11px; color: var(--muted); }
-  .pill.on { color: var(--text); border-color: rgba(56,189,248,.6); background: rgba(56,189,248,.14); }
-  .err { padding: 40px 16px; text-align: center; color: var(--muted); }
+  .err { padding: 40px 16px; text-align: center; color: var(--muted); grid-column: 1 / -1; }
 </style>
 </head>
 <body>
@@ -58,13 +87,23 @@
   </div>
 </header>
 
-<div class="title"><b id="what">Loading…</b><span id="when"></span></div>
+<div class="nav">
+  <button class="pill" id="older" title="Older alert (left arrow, or swipe right)" disabled>‹ Older</button>
+  <div class="title"><b id="what">Loading…</b><span id="when"></span></div>
+  <button class="pill" id="newer" title="Newer alert (right arrow, or swipe left)" disabled>Newer ›</button>
+</div>
+<div class="summary" id="summary"></div>
 
-<div class="verdict" id="verdict" hidden>
+<div class="row" id="verdict" hidden>
   <b id="question"></b>
-  <button data-v="true">✓ Yes</button>
-  <button data-v="false">✕ No, false alarm</button>
+  <button class="pill" data-v="true">✓ Yes</button>
+  <button class="pill" data-v="false">✕ No, false alarm</button>
   <small id="vnote"></small>
+</div>
+<div class="row" id="actions" hidden>
+  <button class="pill" id="star" title="Starred videos are never deleted to make room">☆ Star</button>
+  <button class="pill" id="del">Delete</button>
+  <small id="anote"></small>
 </div>
 
 <main>
@@ -75,6 +114,34 @@
   <section class="card">
     <h2>What happened<small id="clipStatus"></small></h2>
     <div class="media" id="clip"></div>
+    <div class="tools" id="tools" hidden>
+      <div class="row">
+        <button class="pill" id="back" title="Back one frame ( , )">⏮</button>
+        <button class="pill" id="play" title="Play or pause (space)">⏸</button>
+        <button class="pill" id="fwd" title="Forward one frame ( . )">⏭</button>
+        <span class="gap"></span>
+        <button class="pill" data-speed="0.25">¼×</button>
+        <button class="pill" data-speed="0.5">½×</button>
+        <button class="pill on" data-speed="1">1×</button>
+        <button class="pill" data-speed="2">2×</button>
+      </div>
+      <div class="row">
+        <button class="pill" id="zoom" title="Zoom in and follow the person" disabled>Follow zoom</button>
+        <button class="pill" id="trailBtn" title="Show where they walked" disabled>Trail</button>
+        <button class="pill" id="best" title="The clearest view of them" disabled>Best shot</button>
+      </div>
+      <div id="graph" hidden>
+        <div class="chart-label"><span>Detection confidence</span><span>tap or drag to jump</span></div>
+        <div class="chart" id="chart">
+          <svg class="conf" id="conf" viewBox="0 0 1000 100" preserveAspectRatio="none"></svg>
+          <span class="yl" style="top:0">100%</span><span class="yl" style="top:33px">50%</span><span class="yl" style="top:66px">0%</span>
+          <span class="seen-label">Person visible</span>
+          <svg class="seen" id="seen" viewBox="0 0 1000 10" preserveAspectRatio="none"></svg>
+          <div class="head" id="head"></div>
+          <div class="tip" id="tip" hidden></div>
+        </div>
+      </div>
+    </div>
   </section>
 </main>
 <div class="foot" id="foot"></div>
@@ -83,9 +150,13 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const stem = decodeURIComponent(location.pathname.split("/").pop());
-let shown = null, mode = null, zones = [], verdict = null, clipLayer = null;
+const HEADERS = { "Content-Type": "application/json", "X-Front-Door": "1" };
+const post = (path, body) => fetch(path, { method: "POST", headers: HEADERS, body: JSON.stringify(body) });
+let item = null, shown = null, mode = null, zones = [], verdict = null, clipLayer = null;
+let video = null, data = null, following = false, trailOn = false, speed = 1, view = { z: 1, x: 0, y: 0 };
 const liveLayer = TMOverlay.create($("liveBox"));
 
+// ---------- overlays + live ----------
 let showOverlay = true;
 try { showOverlay = localStorage.getItem("overlay") !== "off"; } catch (e) {}
 function applyOverlay() {
@@ -113,6 +184,7 @@ async function pollLive() {
   setTimeout(pollLive, 500);
 }
 
+// ---------- yes / no ----------
 function renderVerdict() {
   for (const b of $("verdict").querySelectorAll("button")) b.classList.toggle("on", String(verdict) === b.dataset.v);
   $("vnote").textContent = verdict === null ? "" : "Saved. Tap again to undo.";
@@ -123,17 +195,219 @@ $("verdict").onclick = async (ev) => {
   const want = b.dataset.v === "true";
   const next = verdict === want ? null : want;
   try {
-    const r = await fetch("/api/feedback", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
-      body: JSON.stringify({ feedback: { stem, correct: next } }) });
-    if (!r.ok) throw new Error();
+    if (!(await post("/api/feedback", { feedback: { stem, correct: next } })).ok) throw new Error();
     verdict = next; renderVerdict();
   } catch (e) { $("vnote").textContent = "Couldn't save. Try again."; }
 };
 
-function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+// ---------- older / newer, star, delete ----------
+const go = (other) => { if (other) location.href = "/incident/" + encodeURIComponent(other); };
+$("older").onclick = () => go(item.older);
+$("newer").onclick = () => go(item.newer);
 
-function renderMode() {
-  for (const b of $("mode").querySelectorAll("button")) b.classList.toggle("on", b.dataset.mode === mode);
+let armedDelete = null;
+function renderActions() {
+  $("actions").hidden = false;
+  $("star").textContent = item.starred ? "★ Starred" : "☆ Star";
+  $("star").classList.toggle("starred", item.starred);
+  $("del").hidden = item.remote;  // deleting is only possible on the Mac
+  $("del").disabled = item.starred || !!item.recording;
+  if (!armedDelete) { $("del").textContent = "Delete"; $("del").classList.remove("danger"); }
+  $("anote").textContent = item.starred ? "Kept forever. Unstar to delete." : "";
+}
+$("star").onclick = async () => {
+  const on = !item.starred;
+  if ((await post("/api/star", { star: { stem, on } })).ok) { item.starred = on; renderActions(); }
+};
+$("del").onclick = async () => {
+  if (!armedDelete) {  // two taps, so one slip can't erase evidence
+    $("del").textContent = "Tap again to delete for good";
+    $("del").classList.add("danger");
+    armedDelete = setTimeout(() => { armedDelete = null; renderActions(); }, 4000);
+    return;
+  }
+  clearTimeout(armedDelete); armedDelete = null;
+  if ((await post("/api/delete", { delete: stem })).ok) {
+    if (item.older || item.newer) location.replace("/incident/" + encodeURIComponent(item.older || item.newer));
+    else location.replace("/");
+  } else { renderActions(); $("anote").textContent = "Couldn't delete it."; }
+};
+
+// ---------- player ----------
+function setSpeed(v) {
+  speed = v;
+  if (video) video.playbackRate = v;
+  for (const b of document.querySelectorAll("[data-speed]")) b.classList.toggle("on", +b.dataset.speed === v);
+}
+for (const b of document.querySelectorAll("[data-speed]")) b.onclick = () => setSpeed(+b.dataset.speed);
+
+function togglePlay() { if (video) video.paused ? video.play() : video.pause(); }
+function stepFrame(dir) {
+  if (!video) return;
+  video.pause();
+  const pts = data && data.pts;
+  if (!pts) { video.currentTime = Math.max(0, video.currentTime + dir / 15); return; }
+  let i = 0;  // the frame on screen: last one starting at or before now
+  while (i + 1 < pts.length && pts[i + 1] <= video.currentTime + 0.0005) i++;
+  i = Math.min(pts.length - 1, Math.max(0, i + dir));
+  video.currentTime = pts[i] + 0.001;
+}
+$("play").onclick = togglePlay;
+$("back").onclick = () => stepFrame(-1);
+$("fwd").onclick = () => stepFrame(1);
+
+$("zoom").onclick = () => {
+  following = !following;
+  $("zoom").classList.toggle("on", following);
+  // the video's own controls would be zoomed off screen: use ours while zoomed
+  if (video) video.controls = !following;
+};
+$("trailBtn").onclick = () => { trailOn = !trailOn; $("trailBtn").classList.toggle("on", trailOn); };
+
+$("best").onclick = () => {
+  const old = $("clip").querySelector(".shot");
+  if (old) { old.remove(); $("best").classList.remove("on"); return; }
+  if (video) video.pause();
+  const src = "/api/bestshot/" + encodeURIComponent(stem);
+  const shot = document.createElement("div");
+  shot.className = "shot";
+  shot.innerHTML = `<img src="${src}" alt="Best shot"><div class="row">
+    <a class="pill" href="${src}" download="${stem}.jpg" target="_blank">Save picture</a>
+    <button class="pill" data-jump>Show in video</button><button class="pill" data-close>Close</button></div>`;
+  shot.onclick = (ev) => {
+    if (ev.target.closest("[data-jump]")) { video.currentTime = data.best; $("best").onclick(); }
+    else if (ev.target.closest("[data-close]")) $("best").onclick();
+  };
+  $("clip").appendChild(shot);
+  $("best").classList.add("on");
+};
+
+// Where the person is at time t (between the two nearest samples).
+function boxAt(t, id) {
+  let a = null, b = null;
+  for (const f of data.frames) {
+    const d = f.d.find((x) => x.id === id);
+    if (!d) continue;
+    if (f.t <= t) a = { t: f.t, box: d.box };
+    else { b = { t: f.t, box: d.box }; break; }
+  }
+  if (a && b && b.t - a.t < 1.5) {
+    const k = (t - a.t) / (b.t - a.t);
+    return a.box.map((v, i) => v + (b.box[i] - v) * k);
+  }
+  const near = a && t - a.t < 0.8 ? a : b && b.t - t < 0.8 ? b : null;
+  return near && near.box;
+}
+
+function updateZoom(t) {
+  let want = { z: 1, x: 0, y: 0 };
+  if (following && data) {
+    const ids = [data.primary, ...data.zoned_ids].filter((id) => id !== null);
+    let box = null;
+    for (const id of ids) { box = boxAt(t, id); if (box) break; }
+    if (box) {
+      const z = Math.min(3.2, Math.max(1, 0.55 / (box[3] - box[1])));
+      const cx = (box[0] + box[2]) / 2, cy = (box[1] + box[3]) / 2;
+      want = { z, x: Math.min(0, Math.max(1 - z, 0.5 - cx * z)), y: Math.min(0, Math.max(1 - z, 0.5 - cy * z)) };
+    } else if (view.z > 1) want = view;  // lost for a moment: hold still
+  }
+  const k = video.paused ? 1 : 0.15;  // glide while playing, jump when stepping
+  view = { z: view.z + (want.z - view.z) * k, x: view.x + (want.x - view.x) * k, y: view.y + (want.y - view.y) * k };
+  const el = $("zoomer");
+  el.style.transform = `translate(${view.x * 100}%, ${view.y * 100}%) scale(${view.z})`;
+  el.style.setProperty("--z", view.z);
+}
+
+let trailDrawn = "";
+function updateTrail(t) {
+  let html = "";
+  if (trailOn && data) {
+    for (const id of data.zoned_ids) {
+      const pts = [];
+      let color = "#facc15";
+      for (const f of data.frames) {
+        if (f.t > t + 0.05) break;
+        const d = f.d.find((x) => x.id === id);
+        if (d) { pts.push([(d.box[0] + d.box[2]) / 2, d.box[3]]); if (d.category === "Pet") color = "#f472b6"; }
+      }
+      if (!pts.length) continue;
+      const [x, y] = pts[pts.length - 1];
+      html += `<polyline points="${pts.map((p) => p.join(",")).join(" ")}" stroke="${color}" stroke-width="3" opacity=".9"/>`
+        + `<line x1="${x}" y1="${y}" x2="${x + 0.00001}" y2="${y}" stroke="${color}" stroke-width="10"/>`;
+    }
+  }
+  if (html !== trailDrawn) { $("trail").innerHTML = html; trailDrawn = html; }
+}
+
+// ---------- confidence graph + "visible" bar ----------
+let series = [];
+const duration = () => video && isFinite(video.duration) && video.duration ? video.duration : data.frames[data.frames.length - 1].t + data.step;
+
+function drawChart() {
+  series = data.frames.map((f) => {
+    const found = f.d.filter((d) => data.zoned_ids.includes(d.id));
+    return { t: f.t, v: found.length ? Math.max(...found.map((d) => d.conf)) : null };
+  });
+  if (!series.length) return;
+  const total = duration(), X = (t) => Math.min(1000, (t / total) * 1000).toFixed(1);
+  let runs = [], run = [];
+  for (const p of series) {
+    if (p.v === null) { if (run.length) runs.push(run); run = []; }
+    else run.push(p);
+  }
+  if (run.length) runs.push(run);
+  let svg = [0, 50, 100].map((y) => `<line class="grid" x1="0" x2="1000" y1="${y}" y2="${y}"/>`).join("");
+  let bar = "";
+  for (const r of runs) {
+    const pts = r.map((p) => `${X(p.t)},${(100 - p.v * 100).toFixed(1)}`);
+    if (r.length === 1) pts.push(`${X(r[0].t + data.step / 2)},${(100 - r[0].v * 100).toFixed(1)}`);
+    const first = pts[0].split(",")[0], last = pts[pts.length - 1].split(",")[0];
+    svg += `<polygon class="area" points="${first},100 ${pts.join(" ")} ${last},100"/><polyline class="line" points="${pts.join(" ")}"/>`;
+    bar += `<rect x="${X(r[0].t)}" y="0" width="${Math.max(4, X(r[r.length - 1].t + data.step) - X(r[0].t))}" height="10" fill="#c98500"/>`;
+  }
+  $("conf").innerHTML = svg;
+  $("seen").innerHTML = bar;
+  $("graph").hidden = false;
+}
+
+const chartTime = (ev) => {
+  const r = $("chart").getBoundingClientRect();
+  return Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)) * duration();
+};
+function showTip(ev) {
+  const t = chartTime(ev);
+  let best = null;
+  for (const p of series) if (!best || Math.abs(p.t - t) < Math.abs(best.t - t)) best = p;
+  const v = best && Math.abs(best.t - t) < data.step && best.v !== null ? Math.round(best.v * 100) + "%" : "not visible";
+  $("tip").hidden = false;
+  $("tip").textContent = `${t.toFixed(1)}s · ${v}`;
+  $("tip").style.left = `${Math.min(92, Math.max(8, (t / duration()) * 100))}%`;
+}
+let dragging = false;
+$("chart").onpointerdown = (ev) => { dragging = true; $("chart").setPointerCapture(ev.pointerId); video.pause(); video.currentTime = chartTime(ev); showTip(ev); };
+$("chart").onpointermove = (ev) => { if (!data) return; if (dragging) video.currentTime = chartTime(ev); showTip(ev); };
+$("chart").onpointerup = $("chart").onpointercancel = () => { dragging = false; $("tip").hidden = true; };
+$("chart").onpointerleave = () => { if (!dragging) $("tip").hidden = true; };
+
+function frameLoop(mine) {
+  if (!mine.isConnected) return;
+  $("play").textContent = mine.paused ? "▶" : "⏸";
+  if (data) {
+    updateZoom(mine.currentTime);
+    updateTrail(mine.currentTime);
+    $("head").style.left = `${Math.min(100, (mine.currentTime / duration()) * 100)}%`;
+  }
+  requestAnimationFrame(() => frameLoop(mine));
+}
+
+function loaded(result) {
+  data = result;
+  $("summary").textContent = data.summary;
+  const someone = data.zoned_ids.length > 0;
+  $("zoom").disabled = $("trailBtn").disabled = !someone;
+  $("best").disabled = data.best === null;
+  drawChart();
+  video.addEventListener("durationchange", drawChart);
 }
 
 function renderClip(e) {
@@ -141,36 +415,57 @@ function renderClip(e) {
   const state = e.clip ? "clip:" + e.clip : e.recording ? "rec" : "pic";
   if (state === shown) return;
   shown = state;
-  clipLayer = null;
+  clipLayer = video = data = null;
+  $("tools").hidden = !e.clip;
   if (e.clip) {
     // No poster: the saved picture is a crop, so boxes wouldn't line up on it.
-    $("clip").innerHTML = `<video src="/clips/${encodeURIComponent(e.clip)}" controls autoplay muted playsinline preload="auto"></video>`;
-    clipLayer = TMOverlay.create($("clip"));
+    $("clip").innerHTML = `<div class="zoomer" id="zoomer">
+      <video src="/clips/${encodeURIComponent(e.clip)}" controls autoplay muted playsinline preload="auto"></video>
+      <svg class="trail" id="trail" viewBox="0 0 1 1" preserveAspectRatio="none"></svg></div>`;
+    video = $("clip").querySelector("video");
+    video.onclick = () => { if (following) togglePlay(); };
+    clipLayer = TMOverlay.create($("zoomer"));
     clipLayer.zones(zones);
     applyOverlay();
-    TMOverlay.follow($("clip").querySelector("video"), clipLayer, stem, (m) => { $("clipStatus").textContent = m; });
+    setSpeed(speed);
+    $("summary").textContent = "Reading the clip…";
+    TMOverlay.follow(video, clipLayer, stem, (m) => { $("clipStatus").textContent = m; if (/available/.test(m)) $("summary").textContent = ""; }, loaded);
+    frameLoop(video);
   } else if (e.recording) {
+    $("summary").textContent = "";
     $("clip").innerHTML = `<img src="${pic}" alt=""><div class="note"><i></i>Still recording. The clip appears here a few seconds after they leave.</div>`;
   } else {
+    $("summary").textContent = "";
     $("clip").innerHTML = `<img src="${pic}" alt=""><div class="note">Picture only (no video for this alert).</div>`;
   }
+}
+
+// ---------- page ----------
+function renderMode() {
+  for (const b of $("mode").querySelectorAll("button")) b.classList.toggle("on", b.dataset.mode === mode);
 }
 
 async function load() {
   let again = 2000;
   try {
     const r = await fetch("/api/incident/" + encodeURIComponent(stem), { cache: "no-store" });
-    if (r.status === 404) { document.querySelector("main").innerHTML = `<div class="err">This alert's picture was deleted.</div>`; return; }
-    const e = await r.json();
+    if (r.status === 404) { document.querySelector("main").innerHTML = `<div class="err">This alert was deleted.</div>`; return; }
+    const e = item = await r.json();
     $("what").textContent = e.what;
     $("when").textContent = e.time + (e.duration ? ` · ${e.duration}s clip` : "");
+    $("older").disabled = !e.older;
+    $("newer").disabled = !e.newer;
     $("question").textContent = /parking/i.test(e.what) ? "Was this car alert right?"
       : / pet$/i.test(e.what) ? "Was a pet actually there?" : "Was someone actually there?";
     $("verdict").hidden = false;
     verdict = e.feedback; renderVerdict();
     mode = e.mode; renderMode();
+    renderActions();
     renderClip(e);
-    if (!e.remote) $("foot").innerHTML = `<a href="/">Open the full dashboard</a>`;
+    if (!e.remote) {
+      $("foot").innerHTML = `<a href="/">Open the full dashboard</a>`;
+      window.closeModal = () => { location.href = "/"; };  // High alert in the Mac app: show the live dashboard
+    }
     if (!e.recording) again = 10000;
   } catch (err) {}
   setTimeout(load, again);
@@ -179,10 +474,32 @@ async function load() {
 $("mode").onclick = async (ev) => {
   const b = ev.target.closest("button");
   if (!b || b.dataset.mode === mode) return;
-  const r = await fetch("/api/mode", { method: "POST", headers: { "Content-Type": "application/json", "X-Front-Door": "1" },
-    body: JSON.stringify({ mode: b.dataset.mode }) });
+  const r = await post("/api/mode", { mode: b.dataset.mode });
   if (r.ok) { mode = (await r.json()).mode; renderMode(); }
 };
+
+document.addEventListener("keydown", (ev) => {
+  if (!item || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key === "ArrowLeft") go(item.older);
+  else if (ev.key === "ArrowRight") go(item.newer);
+  else if (ev.key === ",") stepFrame(-1);
+  else if (ev.key === ".") stepFrame(1);
+  else if (ev.key === " " && !ev.target.closest("button, video")) togglePlay();
+  else return;
+  ev.preventDefault();
+});
+
+// Swipe left = newer, right = older. Not on the player, where dragging scrubs.
+let swipe = null;
+document.addEventListener("touchstart", (ev) => {
+  swipe = ev.touches.length === 1 && !ev.target.closest("#clip, #tools, button") ? [ev.touches[0].clientX, ev.touches[0].clientY] : null;
+}, { passive: true });
+document.addEventListener("touchend", (ev) => {
+  if (!swipe || !item) return;
+  const dx = ev.changedTouches[0].clientX - swipe[0], dy = ev.changedTouches[0].clientY - swipe[1];
+  if (Math.abs(dx) > 70 && Math.abs(dy) < 50) go(dx < 0 ? item.newer : item.older);
+  swipe = null;
+}, { passive: true });
 
 // Reconnect the live view if it drops (phones pause it in the background).
 $("live").onerror = function () { setTimeout(() => { this.src = "/video.mjpg?" + Date.now(); }, 3000); };

@@ -27,6 +27,7 @@ detection:
 # presence: Person/Pet alerts, matched by the feet point (bottom-center of the box)
 # parking:  cars matched by box center; brand guessed after they sit still
 # Anything outside every zone (buffers, the public sidewalk) never alerts.
+# Optional per zone: min_confidence: 0.6 ignores weaker detections there (e.g. swaying grass).
 zones:
   - name: walkway
     label: Walkway
@@ -81,7 +82,7 @@ recording:
   pre_seconds: 3 # video kept from before the person/pet showed up
   post_seconds: 6 # keep recording this long after they leave
   max_clip_seconds: 600 # a very long incident is split into 10-minute clips
-  max_storage_gb: 50 # loop: oldest videos are deleted past this; their pictures stay
+  max_storage_gb: 15 # loop: oldest unstarred videos are deleted past this; pictures stay
 
 snapshots:
   save_dir: "snapshots"
