@@ -330,7 +330,12 @@ class SegmentRecorder(threading.Thread):
             return
         while not self.stop.is_set():
             self.proc = subprocess.Popen(
-                ["ffmpeg", "-nostdin", "-loglevel", "fatal", "-rtsp_transport", "tcp", "-i", self.url,
+                # Wall-clock timestamps: the camera's audio clock can sit minutes
+                # away from its video clock (and jumps on every reconnect), which
+                # made each 2s chunk look minutes long and clips "59:00". Arrival
+                # time keeps audio and video together. Safe: the stream has no B-frames.
+                ["ffmpeg", "-nostdin", "-loglevel", "fatal", "-rtsp_transport", "tcp",
+                 "-use_wallclock_as_timestamps", "1", "-i", self.url,
                  "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k",
                  "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-strftime", "1",
                  str(self.dir / "seg_%Y%m%d-%H%M%S.ts")],
@@ -360,6 +365,15 @@ class SegmentRecorder(threading.Thread):
         for start, p in segs[:-2]:  # never touch the chunk being written
             if start < keep_after:
                 p.unlink(missing_ok=True)
+
+
+def probe_duration(path: Path) -> int | None:
+    try:
+        probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=30)
+        return round(float(probe.stdout.strip()))
+    except (ValueError, subprocess.SubprocessError):
+        return None
 
 
 @dataclass
@@ -436,12 +450,21 @@ class IncidentRecorder:
             if r.returncode != 0:
                 log(f"[clips] building {out.name} failed: {r.stderr.decode()[-300:]}")
                 return
-            try:
-                probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                        "-of", "csv=p=0", str(out)], capture_output=True, text=True, timeout=30)
-                duration = round(float(probe.stdout.strip()))
-            except (ValueError, subprocess.SubprocessError):
-                duration = len(chunks) * SEGMENT_SECONDS
+            expected = len(chunks) * SEGMENT_SECONDS
+            duration = probe_duration(out)
+            if duration is None or duration > expected * 2 + 10:
+                # Timestamps went wrong anyway: rebuild video-only by joining the
+                # chunks byte for byte (MPEG-TS allows it), which keeps the video's
+                # own continuous timestamps instead of per-chunk offsets.
+                log(f"[clips] {out.name} came out {duration}s for ~{expected}s of chunks, rebuilding video-only")
+                r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+                                    "-i", "concat:" + "|".join(str(c) for c in chunks), "-map", "0:v",
+                                    "-c", "copy", "-movflags", "+faststart", str(out)],
+                                   capture_output=True, timeout=300)
+                duration = probe_duration(out)
+                if r.returncode != 0 or duration is None or duration > expected * 2 + 10:
+                    log(f"[clips] rebuild of {out.name} still off ({duration}s)")
+                    duration = expected
             (self.dir / f"{inc.stem}.json").write_text(json.dumps(
                 {"duration": duration, "start": inc.start, "end": inc.end, "what": inc.what}))
             log(f"[clips] saved {out.name} (~{duration}s, {out.stat().st_size / 1e6:.1f} MB)")
