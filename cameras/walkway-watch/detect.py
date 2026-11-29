@@ -114,6 +114,9 @@ def load_config(path: Path) -> dict:
             log("[config] remote.username / remote.password not set: phone pushes open go2rtc's live view only")
         else:
             cfg["_remote_base"] = f"http://{g['tailscale_host']}:{rem['port']}"
+    # Tailscale Serve publishes 127.0.0.1:serve_port as https://<https_name>
+    cfg["_https_name"] = str(rem.get("https_name") or "").strip().rstrip(".") if cfg["_remote_base"] else ""
+    rem.setdefault("serve_port", 8767)
 
     alerts = cfg.setdefault("alerts", {})
     alerts.setdefault("new_visit_after_seconds", 30)
@@ -1325,19 +1328,22 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")  # Tailscale's address range
 
 
 def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: SnapshotStore,
-                 incidents: IncidentRecorder | None, remote: bool = False):
+                 incidents: IncidentRecorder | None, remote: bool = False, via_serve: bool = False):
     """remote=False: the full dashboard on localhost.
     remote=True: the phone's view over Tailscale — password required, only the
     incident page / live view / pictures / clips and the home-away switch. It
     can't disarm the system, change alert settings or delete anything. It can
-    answer the "was that really there?" question and star a video."""
+    answer the "was that really there?" question and star a video.
+    via_serve=True: the same phone view on localhost, for Tailscale Serve to
+    publish as https://<name>.ts.net (the Mac's Tailscale can only forward to
+    localhost). Same password; requests arrive from 127.0.0.1."""
     if remote:
         rem = cfg["remote"]
-        allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
-        # Tailscale Serve (HTTPS) in front of this port: https://<name>.ts.net
-        name = str(rem.get("https_name") or "").strip().rstrip(".")
-        if name:
-            allowed_hosts |= {name, f"{name}:443", name.split(".")[0]}
+        if via_serve:
+            name = cfg["_https_name"]
+            allowed_hosts = {name, f"{name}:443"}
+        else:
+            allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
         expected_auth = "Basic " + base64.b64encode(f"{rem['username']}:{rem['password']}".encode()).decode()
     else:
         port = cfg["dashboard"]["port"]
@@ -1403,8 +1409,9 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 return False
             if not remote:
                 return True
-            try:  # remote: Tailscale devices only, and only with the password
-                if ipaddress.ip_address(self.client_address[0]) not in TAILNET:
+            try:  # remote: Tailscale devices only (via Serve: Tailscale's proxy), and only with the password
+                ip = ipaddress.ip_address(self.client_address[0])
+                if not (ip.is_loopback if via_serve else ip in TAILNET):
                     return False
             except ValueError:
                 return False
@@ -1786,6 +1793,14 @@ def main() -> None:
                 rs.serve_forever()
 
         threading.Thread(target=serve_remote, daemon=True, name="remote").start()
+
+    if cfg["_https_name"]:
+        serve_port = int(cfg["remote"]["serve_port"])
+        ss = ThreadingHTTPServer(("127.0.0.1", serve_port),
+                                 make_handler(cfg, state, grabber, store, incidents, remote=True, via_serve=True))
+        ss.daemon_threads = True
+        threading.Thread(target=ss.serve_forever, daemon=True, name="serve").start()
+        log(f"[remote] https://{cfg['_https_name']} via Tailscale Serve -> 127.0.0.1:{serve_port} (login required)")
 
     started, startup_grace = time.monotonic(), 30.0
     # A "visit" lasts until nobody has been in a zone for new_visit_after_seconds.

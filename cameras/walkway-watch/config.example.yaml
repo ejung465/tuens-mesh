@@ -66,7 +66,7 @@ remote:
   username: "frontdoor"
   password: "CHANGE_ME"
   # Optional: this Mac's Tailscale name, if Tailscale Serve gives the phone view
-  # an https:// address (tailscale serve --bg --https=443 http://<tailscale_host>:8766)
+  # an https:// address (tailscale serve --bg --https=443 http://127.0.0.1:8767)
   https_name: ""
 
 alerts:
