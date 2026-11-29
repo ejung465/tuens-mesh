@@ -65,6 +65,9 @@ remote:
   port: 8766
   username: "frontdoor"
   password: "CHANGE_ME"
+  # Optional: this Mac's Tailscale name, if Tailscale Serve gives the phone view
+  # an https:// address (tailscale serve --bg --https=443 http://<tailscale_host>:8766)
+  https_name: ""
 
 alerts:
   new_visit_after_seconds: 30 # a new visit (and fresh alerts) after nobody has been in a zone this long

@@ -1334,6 +1334,10 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
     if remote:
         rem = cfg["remote"]
         allowed_hosts = {f"{cfg['go2rtc']['tailscale_host']}:{rem['port']}"}
+        # Tailscale Serve (HTTPS) in front of this port: https://<name>.ts.net
+        name = str(rem.get("https_name") or "").strip().rstrip(".")
+        if name:
+            allowed_hosts |= {name, f"{name}:443", name.split(".")[0]}
         expected_auth = "Basic " + base64.b64encode(f"{rem['username']}:{rem['password']}".encode()).decode()
     else:
         port = cfg["dashboard"]["port"]
@@ -1441,6 +1445,12 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
             if not self._authed():
                 return
             path = urlsplit(self.path).path
+            if remote and path == "/":
+                # Phone home page (e.g. the bare Tailscale address): the newest alert,
+                # whose page has the live view on top.
+                pics = sorted(p.stem for p in store.dir.glob("*.jpg") if STEM_NAME.match(p.stem))
+                if pics:
+                    return self._send(302, b"", "text/plain", {"Location": f"/incident/{pics[-1]}"})
             if not self._remote_allows(path, post=False):
                 return self._send(404, b"not found", "text/plain")
             if path in ("/", "/index.html"):

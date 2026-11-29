@@ -74,6 +74,13 @@ they leave.
   view only answers Tailscale devices, needs the login in `remote:` (same as
   go2rtc's), and can only view, switch Home/Away, mark an alert right or
   false, and star it. It can't disarm, delete or change other settings.
+- Optional HTTPS address with Tailscale Serve (still Tailscale devices only,
+  same login): set `remote.https_name` to this Mac's `<name>.<tailnet>.ts.net`,
+  run `tailscale serve --bg --https=443 http://<tailscale_host>:8766` once
+  (the first time it prints a link to enable Serve for the tailnet), then
+  open `https://<name>.<tailnet>.ts.net`. The bare address opens the newest
+  alert, with the live view on top. Don't use `tailscale funnel`: that
+  would put the page on the public internet.
 
 ## Overlays on clips, and "was that really there?"
 
