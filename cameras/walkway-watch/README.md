@@ -8,8 +8,10 @@ Home front-door watcher for the Tapo TC82 (`front_door` in `../go2rtc.yaml`).
 - **Walkway / Yard** zones: alerts `Person 87%` / `Pet 74%`, with a cropped
   picture, on both channels (Mac banner + ntfy push). Alerts come **once per
   visit** per zone + type: someone lingering doesn't spam you, but stepping
-  from the Yard onto the Walkway always alerts right away ("Person approaching
-  the door"). A visit ends after 30s with nobody in any zone.
+  from the Yard onto the Walkway always alerts ("Person approaching the
+  door"). A visit ends after 30s with nobody in any zone.
+- **Walkway alerts say which way:** the title is `Walkway: Inbound` or
+  `Walkway: Outbound` (see Walkway direction below).
 - **Parking** zone: once a car sits still for 60s, CLIP guesses the brand
   (`Tesla 72%`, or `Unknown` under 35%). The guess always shows on the live
   view; the alert (picture + push) is sent only when **Car alerts** is on in
@@ -38,11 +40,15 @@ The **Arming** card in the dashboard sidebar has two checkboxes,
 **Armed** (the push / Mac banner) and **High alert** (the pop-open). They only
 affect people on the Walkway; other zones and pets are unchanged.
 
-- Both checked (the default): alerts the moment someone steps on the
-  Walkway, as before.
+- Both checked (the default): alerts once per visit when someone steps on the
+  Walkway, after waiting for the direction (usually 1-2s) so the Mac banner
+  and push can say **Inbound** or **Outbound**. If nothing is clear after 4s
+  (standing still, or already gone), it sends anyway as "Walkway: direction
+  unclear". The label is the first direction seen.
 - One checked: waits until the person's feet have moved ~6% of the frame
   height that way (about a step or two, 1-2s), then alerts. "Person coming
-  up the walkway" / "Person heading out to the street". Each direction alerts
+  up the walkway" / "Person heading out to the street", with the same
+  Inbound / Outbound title. Each direction alerts
   once per visit, so someone who walks up and then leaves can trigger both.
 - None checked: people on the Walkway never alert for that row.
 

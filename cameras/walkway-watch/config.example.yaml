@@ -76,6 +76,7 @@ alerts:
   walkway_direction:
     min_move: 0.06
     lost_after_seconds: 3 # the track survives short detection dropouts
+    max_wait_seconds: 4 # a walkway alert waits up to this long to say Inbound or Outbound
 
 recording:
   enabled: true

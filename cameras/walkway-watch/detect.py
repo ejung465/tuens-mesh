@@ -123,6 +123,7 @@ def load_config(path: Path) -> dict:
     wd = alerts.setdefault("walkway_direction", {})
     wd.setdefault("min_move", 0.06)  # feet must move this much (fraction of frame height) to count
     wd.setdefault("lost_after_seconds", 3)  # track continues across short dropouts
+    wd.setdefault("max_wait_seconds", 4)  # hold a walkway alert this long for Inbound/Outbound
 
     if "ntfy" in cfg.get("notify", {}).get("channels", []):
         topic = cfg["notify"].get("ntfy", {}).get("topic", "")
@@ -1063,6 +1064,15 @@ TAGS = {"Person": "bust_in_silhouette", "Pet": "dog", "Vehicle": "red_car"}
 WALK = ("Walkway", "Person")
 WALK_SUBTITLE = {"inbound": "Person coming up the walkway", "outbound": "Person heading out to the street"}
 
+
+def walkway_text(direction: str | None, from_yard: bool = False) -> tuple[str, str]:
+    """Title and subtitle of a walkway person alert. Plain ASCII: the title
+    travels to ntfy in an HTTP header."""
+    title = f"Walkway: {direction.capitalize()}" if direction else "Walkway: direction unclear"
+    if from_yard and direction != "outbound":
+        return title, "Person approaching the door"
+    return title, WALK_SUBTITLE.get(direction, "Person on the walkway")
+
 # On the internal disk so the notification app can read it (project is on a USB drive).
 ALERT_IMAGE_DIR = Path.home() / "Library" / "Caches" / "walkway-watch"
 
@@ -1716,6 +1726,19 @@ def main() -> None:
     visit: dict = {"keys": set(), "last_seen": -1e18, "stem": None}
     wd = cfg["alerts"]["walkway_direction"]
     walk_track = WalkwayTrack(float(wd["min_move"]), float(wd["lost_after_seconds"]))
+    # A walkway alert waits a moment for the track to show which way they're
+    # going, so it can say Inbound or Outbound (usually 1-2 seconds).
+    walk_wait = float(wd["max_wait_seconds"])
+    walk_pending: dict | None = None
+
+    def send_walkway(alert: dict, direction: str | None) -> None:
+        with state.lock:
+            if not state.armed:  # disarmed while we were waiting
+                return
+        title, subtitle = walkway_text(direction, alert["from_yard"])
+        notify_all(cfg, title, subtitle, f"{alert['conf']:.0%} confidence", TAGS["Person"],
+                   alert["jpeg"], stem=alert["stem"], priority=priority_for("Person"))
+
     poll = det_cfg["poll_interval_seconds"]
     log(f"watching {cfg['_rtsp_url']}, zones={[z['name'] for z in cfg['zones']]}, "
         f"on {det_cfg.get('device') or 'cpu'}, "
@@ -1812,25 +1835,35 @@ def main() -> None:
             walk_push = walkway_fires(dirs_armed, "push")
             if walk_entered:
                 visit["keys"].add(WALK)
-                if walk_push is None:
-                    new_keys.remove(WALK)  # filtered: wait for a direction (or never)
-            if walk_push in all_dirs:
-                d = best[WALK]
-                subtitle = WALK_SUBTITLE[walk_push]
-                notify_all(cfg, "Walkway", subtitle, f"{d.conf:.0%} confidence", TAGS["Person"],
-                           picture(WALK), stem=visit["stem"], priority=priority_for("Person"))
+            if walk_push:
+                # "enter": both directions are on, so the direction isn't known yet.
+                alert = {"conf": best[WALK].conf, "jpeg": picture(WALK), "stem": visit["stem"], "since": now,
+                         "from_yard": ("Yard", "Person") in visit["keys"]}
+                if walk_push == "enter":
+                    walk_pending = alert
+                else:
+                    send_walkway(alert, walk_push)
+            if walk_entered:
+                new_keys.remove(WALK)  # handled above
+            if walk_pending and direction:
+                send_walkway(walk_pending, direction)
+                walk_pending = None
 
             for key in new_keys:
                 visit["keys"].add(key)
                 label, category = key
                 d = best[key]
-                approaching = key == ("Walkway", "Person") and ("Yard", "Person") in visit["keys"]
-                subtitle = "Person approaching the door" if approaching else f"{category} detected"
+                subtitle = f"{category} detected"
                 notify_all(cfg, label, subtitle, f"{d.conf:.0%} confidence", TAGS.get(category, "warning"),
                            picture(key), stem=visit["stem"], priority=priority_for(category))
             seen = bool(best)
         else:
             seen = False  # no new frame: the incident ends post_seconds after it was last seen
+
+        # Standing still (or gone, or the camera froze): send it anyway.
+        if walk_pending and time.monotonic() - walk_pending["since"] >= walk_wait:
+            send_walkway(walk_pending, None)
+            walk_pending = None
 
         if incidents:
             try:
