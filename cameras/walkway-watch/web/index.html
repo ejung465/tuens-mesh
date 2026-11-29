@@ -51,7 +51,7 @@
 
   .stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 10px; overflow: hidden;
     border: 1px solid var(--line); }
-  .stage img.video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
+  .stage .video { position: absolute; inset: 0; --fit: fill; }
   .overlay { position: absolute; inset: 0; pointer-events: none; transition: opacity .15s; }
   .overlay.hidden { opacity: 0; }
   .overlay svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -158,7 +158,7 @@
 <main>
   <section>
     <div class="stage" id="stage">
-      <img class="video" src="/video.mjpg" alt="Front door live view">
+      <div class="video" id="live"></div>
       <div class="overlay" id="overlay">
         <svg id="zones" viewBox="0 0 1 1" preserveAspectRatio="none"></svg>
         <div id="zoneLabels"></div>
@@ -207,6 +207,7 @@
 </div>
 
 <script src="/overlay.js"></script>
+<script src="/live.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const CAT_COLOR = { Person: "var(--person)", Pet: "var(--pet)", Vehicle: "var(--car)" };
@@ -468,9 +469,7 @@ $("mode").onclick = (ev) => {
   if (b && mode !== null && b.dataset.mode !== mode) setting("/api/mode", { mode: b.dataset.mode });
 };
 
-// Reconnect the video if the stream drops
-document.querySelector("img.video").onerror = function () { setTimeout(() => { this.src = "/video.mjpg?" + Date.now(); }, 3000); };
-
+TMLive.start($("live"));
 poll(); loadEvents();
 </script>
 </body>

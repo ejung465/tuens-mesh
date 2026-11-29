@@ -3,7 +3,7 @@
 Home front-door watcher for the Tapo TC82 (`front_door` in `../go2rtc.yaml`).
 
 - Reads the camera **continuously** from go2rtc's RTSP restream
-  (`rtsp://localhost:8554/front_door`), runs YOLOv8n on the newest frame
+  (`rtsp://localhost:8554/front_door`), runs YOLO26s (on the Mac's graphics chip) on the newest frame
   every 0.5s.
 - **Walkway / Yard** zones: alerts `Person 87%` / `Pet 74%`, with a cropped
   picture, on both channels (Mac banner + ntfy push). Alerts come **once per
@@ -124,6 +124,12 @@ Parking alerts are picture-only.
 `http://localhost:8765` (this Mac only). It shows the live view with
 Person / Pet / Car boxes and confidence, faint zone outlines (toggle at the
 top right), the Arm switch, and recent alert pictures.
+
+The live view is the camera's own video over WebRTC (all ~15 frames a second,
+under 1 Mbit/s), here and on the phone's alert page. The dashboard only passes
+the connection setup to go2rtc (port 8555 carries the video), so no extra login
+is needed. If WebRTC can't connect it shows "Basic view", the older picture
+stream, and retries a minute later.
 
 `../TuensMeshApp` is the Tuens Mesh Mac app (intro version) around the same page:
 `../TuensMeshApp/build.sh` builds and installs `~/Applications/Tuens Mesh.app`.

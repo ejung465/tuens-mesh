@@ -42,6 +42,7 @@
   .card h2 small { margin-left: auto; font-weight: 400; text-transform: none; letter-spacing: 0; text-align: right; }
   .media { position: relative; aspect-ratio: 16 / 9; background: #000; overflow: hidden; }
   .media > img, .media > video, .zoomer > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #live { position: absolute; inset: 0; }
   .zoomer { position: absolute; inset: 0; transform-origin: 0 0; }
   .trail { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
   .trail polyline, .trail line { fill: none; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
@@ -109,7 +110,7 @@
 <main>
   <section class="card">
     <h2><span class="live-dot" id="liveDot"></span>Live now</h2>
-    <div class="media" id="liveBox"><img id="live" src="/video.mjpg" alt="Live view"></div>
+    <div class="media" id="liveBox"><div id="live"></div></div>
   </section>
   <section class="card">
     <h2>What happened<small id="clipStatus"></small></h2>
@@ -147,6 +148,7 @@
 <div class="foot" id="foot"></div>
 
 <script src="/overlay.js"></script>
+<script src="/live.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 const stem = decodeURIComponent(location.pathname.split("/").pop());
@@ -501,10 +503,7 @@ document.addEventListener("touchend", (ev) => {
   swipe = null;
 }, { passive: true });
 
-// Reconnect the live view if it drops (phones pause it in the background).
-$("live").onerror = function () { setTimeout(() => { this.src = "/video.mjpg?" + Date.now(); }, 3000); };
-document.addEventListener("visibilitychange", () => { if (!document.hidden) $("live").src = "/video.mjpg?" + Date.now(); });
-
+TMLive.start($("live"));
 load();
 pollLive();
 </script>

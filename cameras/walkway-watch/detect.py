@@ -132,6 +132,14 @@ def load_config(path: Path) -> dict:
                 "Fill in notify.ntfy.topic, or remove 'ntfy' from notify.channels."
             )
 
+    det = cfg.get("detection", {})
+    if det.get("device") == "mps":
+        import torch  # already loaded by ultralytics
+
+        if not torch.backends.mps.is_available():
+            log("[config] detection.device is mps but this Mac can't use it: running on the processor")
+            det["device"] = "cpu"
+
     zones = cfg.get("zones") or []
     if not zones:
         sys.exit(f"[config] {path} has no zones defined.")
@@ -598,6 +606,11 @@ class Detection:
     zone: dict | None = None
 
 
+# The live loop and the clip second pass run on different threads; PyTorch can
+# crash if both drive the Mac's graphics chip at once, so they take turns.
+MODEL_LOCK = threading.Lock()
+
+
 def detect(model: YOLO, frame: np.ndarray, cfg: dict) -> list[Detection]:
     det_cfg = cfg["detection"]
     class_to_cat = {c: cat for cat, classes in det_cfg["categories"].items() for c in classes}
@@ -606,7 +619,8 @@ def detect(model: YOLO, frame: np.ndarray, cfg: dict) -> list[Detection]:
     min_car_w = cfg.get("parking", {}).get("min_box_width_fraction", 0.0)
 
     h, w = frame.shape[:2]
-    result = model.predict(frame, verbose=False, conf=det_cfg["confidence"])[0]
+    with MODEL_LOCK:
+        result = model.predict(frame, verbose=False, conf=det_cfg["confidence"], device=det_cfg.get("device"))[0]
     out = []
     for box in result.boxes:
         cat = class_to_cat.get(model.names[int(box.cls[0])])
@@ -1257,7 +1271,7 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
         allowed_hosts = {f"localhost:{port}", f"127.0.0.1:{port}"}
         expected_auth = None
     remote_get = ("/incident/", "/api/incident/", "/api/boxes/", "/api/bestshot/", "/clips/", "/snapshots/")
-    remote_get_exact = ("/video.mjpg", "/frame.jpg", "/api/live", "/overlay.js")
+    remote_get_exact = ("/video.mjpg", "/frame.jpg", "/api/live", "/overlay.js", "/live.js")
 
     def set_feedback(value: dict) -> None:
         store.feedback.set(value["stem"], value["correct"])
@@ -1281,7 +1295,7 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                "/api/feedback": ("feedback", set_feedback),
                "/api/star": ("star", set_star),
                "/api/delete": ("delete", delete_alert)}
-    remote_post = ("/api/mode", "/api/feedback", "/api/star")
+    remote_post = ("/api/mode", "/api/feedback", "/api/star", "/api/webrtc")
 
     def recording_stems() -> set[str]:
         if not incidents:
@@ -1362,8 +1376,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 return self._send(404, b"not found", "text/plain")
             if path in ("/", "/index.html"):
                 return self._send(200, (WEB_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
-            if path == "/overlay.js":
-                return self._send(200, (WEB_DIR / "overlay.js").read_bytes(), "text/javascript; charset=utf-8")
+            if path in ("/overlay.js", "/live.js"):
+                return self._send(200, (WEB_DIR / path[1:]).read_bytes(), "text/javascript; charset=utf-8")
             if path == "/api/live":
                 with state.lock:
                     live = {k: state.snapshot[k] for k in ("detections", "frame")}
@@ -1484,6 +1498,29 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
                 pass
             self.close_connection = True
 
+        def _webrtc(self):
+            """Live view setup: hand the browser's WebRTC offer to go2rtc and
+            return its answer. The stream name is fixed here, and go2rtc's own
+            API (which can show camera passwords) stays unreachable."""
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if not 0 < n <= 20000:
+                    raise ValueError
+                offer = json.loads(self.rfile.read(n))["sdp"]
+                if not (isinstance(offer, str) and offer.startswith("v=0")):
+                    raise ValueError
+            except (ValueError, KeyError, TypeError):
+                self.close_connection = True
+                return self._json({"error": "send {\"sdp\": <WebRTC offer>}"}, 400)
+            try:
+                r = requests.post(f"{cfg['go2rtc']['base_url']}/api/webrtc", params={"src": cfg["go2rtc"]["stream"]},
+                                  data=offer.encode(), headers={"Content-Type": "application/sdp"}, timeout=10)
+                if not (r.ok and r.text.startswith("v=0")):
+                    raise requests.RequestException
+            except requests.RequestException:
+                return self._json({"error": "live video is not available"}, 502)
+            return self._json({"sdp": r.text})
+
         def do_POST(self):
             # Host check + a custom header: a cross-site page can't send that
             # header without a CORS preflight, which we never approve.
@@ -1492,6 +1529,8 @@ def make_handler(cfg: dict, state: SystemState, grabber: FrameGrabber, store: Sn
             if not self._authed():
                 return
             path = urlsplit(self.path).path
+            if path == "/api/webrtc" and self._remote_allows(path, post=True):
+                return self._webrtc()
             route = setters.get(path)
             if route is None or not self._remote_allows(path, post=True):
                 return self._send(404, b"not found", "text/plain")
@@ -1679,6 +1718,7 @@ def main() -> None:
     walk_track = WalkwayTrack(float(wd["min_move"]), float(wd["lost_after_seconds"]))
     poll = det_cfg["poll_interval_seconds"]
     log(f"watching {cfg['_rtsp_url']}, zones={[z['name'] for z in cfg['zones']]}, "
+        f"on {det_cfg.get('device') or 'cpu'}, "
         f"every {poll}s, channels={cfg['notify']['channels']}, armed={state.armed}")
 
     last_seq = -1

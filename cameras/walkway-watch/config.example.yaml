@@ -16,7 +16,8 @@ notify:
     topic: "CHANGE_ME" # the topic name IS the password: keep it unguessable
 
 detection:
-  model: "yolov8n.pt"
+  model: "yolo26s.pt" # fewer grass-as-person false alarms than yolov8n here
+  device: "mps" # Apple graphics chip; "cpu" works too but uses about 8x the processor time
   confidence: 0.45
   poll_interval_seconds: 0.5 # how often YOLO looks at the newest live frame
   categories: # alert label -> COCO classes
