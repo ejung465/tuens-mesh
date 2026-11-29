@@ -404,6 +404,11 @@ class FrameGrabber(threading.Thread):
 SEGMENT_SECONDS = 2  # the camera sends a keyframe every ~2s; chunks can't be shorter
 
 
+def chunk_time(p: Path) -> float:
+    st = p.stat()
+    return getattr(st, "st_birthtime", st.st_mtime)
+
+
 class SegmentRecorder(threading.Thread):
     """ffmpeg copies the camera stream (no re-encoding, ~0.5% CPU) into
     2-second .ts chunks in a buffer folder. Old chunks are pruned unless an
@@ -422,16 +427,18 @@ class SegmentRecorder(threading.Thread):
             log("[clips] ffmpeg not found on PATH, incident clips disabled")
             return
         while not self.stop.is_set():
+            # Numbered, not named by the second: after a Wi-Fi stall several
+            # chunks can arrive within one second and would overwrite each other.
+            session = time.strftime("%Y%m%d-%H%M%S")
             self.proc = subprocess.Popen(
-                # Wall-clock timestamps: the camera's audio clock can sit minutes
-                # away from its video clock (and jumps on every reconnect), which
-                # made each 2s chunk look minutes long and clips "59:00". Arrival
-                # time keeps audio and video together. Safe: the stream has no B-frames.
-                ["ffmpeg", "-nostdin", "-loglevel", "fatal", "-rtsp_transport", "tcp",
-                 "-use_wallclock_as_timestamps", "1", "-i", self.url,
+                # The camera's own timestamps, not arrival time: over weak Wi-Fi
+                # the video arrives in bursts, and arrival-time stamps made clips
+                # freeze and then race. If the audio clock disagrees with the
+                # video (once the cause of "59:00" clips), make_clip() handles it.
+                ["ffmpeg", "-nostdin", "-loglevel", "fatal", "-rtsp_transport", "tcp", "-i", self.url,
                  "-map", "0:v", "-map", "0:a?", "-c:v", "copy", "-c:a", "aac", "-b:a", "64k",
-                 "-f", "segment", "-segment_time", str(SEGMENT_SECONDS), "-strftime", "1",
-                 str(self.dir / "seg_%Y%m%d-%H%M%S.ts")],
+                 "-f", "segment", "-segment_time", str(SEGMENT_SECONDS),
+                 str(self.dir / f"seg_{session}_%05d.ts")],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             self.proc.wait()
@@ -445,12 +452,13 @@ class SegmentRecorder(threading.Thread):
             self.proc.terminate()
 
     def segments(self) -> list[tuple[float, Path]]:
+        """(wall-clock time the chunk was started, path), oldest first."""
         out = []
         for p in self.dir.glob("seg_*.ts"):
             try:
-                out.append((time.mktime(time.strptime(p.stem[4:], "%Y%m%d-%H%M%S")), p))
-            except ValueError:
-                p.unlink(missing_ok=True)
+                out.append((chunk_time(p), p))
+            except OSError:
+                pass  # pruned meanwhile
         return sorted(out)
 
     def prune(self, keep_after: float) -> None:
@@ -458,6 +466,72 @@ class SegmentRecorder(threading.Thread):
         for start, p in segs[:-2]:  # never touch the chunk being written
             if start < keep_after:
                 p.unlink(missing_ok=True)
+
+
+def chunk_starts(path: Path) -> tuple[float | None, float | None]:
+    """First video and audio timestamp of a chunk."""
+    try:
+        r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time",
+                            "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=30)
+        starts = {}
+        for line in r.stdout.split():
+            kind, _, t = line.partition(",")
+            if kind in ("video", "audio") and t not in ("", "N/A"):
+                starts.setdefault(kind, float(t))
+        return starts.get("video"), starts.get("audio")
+    except (ValueError, subprocess.SubprocessError):
+        return None, None
+
+
+def make_clip(chunks: list[Path], out: Path) -> str | None:
+    """Joins 2s chunks into one mp4 on the camera's clock. Returns an error, or None.
+
+    Chunks from one recorder run carry one continuous clock, so they're joined
+    byte for byte (MPEG-TS allows it) and keep the camera's frame spacing. A
+    reconnect restarts the clock: each run is joined on its own, then the runs
+    back to back. Audio is kept only if its clock agrees with the video's."""
+    runs: list[list[Path]] = []
+    audio_ok, prev = True, None
+    for c in chunks:
+        v, a = chunk_starts(c)
+        if v is None:
+            continue
+        if prev is None or v <= prev or v - prev > 60:
+            runs.append([])
+        runs[-1].append(c)
+        prev = v
+        if a is not None and abs(a - v) > 1.0:
+            audio_ok = False
+    if not runs:
+        return "no readable video in the chunks"
+    maps = ["-map", "0:v"] + (["-map", "0:a?"] if audio_ok else [])
+    if not audio_ok:
+        log(f"[clips] {out.name}: camera audio clock is off, saving video only")
+
+    def join(run: list[Path], dest: Path, extra: list[str]) -> str | None:
+        r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y",
+                            "-i", "concat:" + "|".join(str(c) for c in run), *maps, "-c", "copy", *extra, str(dest)],
+                           capture_output=True, timeout=300)
+        return None if r.returncode == 0 else r.stderr.decode()[-300:]
+
+    if len(runs) == 1:
+        return join(runs[0], out, ["-movflags", "+faststart"])
+    parts = [out.resolve().with_name(f".{out.stem}.{i}.ts") for i in range(len(runs))]
+    listing = out.with_name(f".{out.stem}.txt")
+    try:
+        for run, part in zip(runs, parts):
+            err = join(run, part, [])
+            if err:
+                return err
+        listing.write_text("".join(f"file '{part}'\n" for part in parts))
+        r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
+                            "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(out)],
+                           capture_output=True, timeout=300)
+        return None if r.returncode == 0 else r.stderr.decode()[-300:]
+    finally:
+        listing.unlink(missing_ok=True)
+        for part in parts:
+            part.unlink(missing_ok=True)
 
 
 def probe_duration(path: Path) -> int | None:
@@ -538,30 +612,15 @@ class IncidentRecorder:
                 log(f"[clips] no video for {inc.stem} (recorder was down)")
                 return
             out = self.dir / f"{inc.stem}.mp4"
-            listing = self.dir / f".{inc.stem}.txt"
-            listing.write_text("".join(f"file '{c}'\n" for c in chunks))
-            r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0",
-                                "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(out)],
-                               capture_output=True, timeout=300)
-            listing.unlink(missing_ok=True)
-            if r.returncode != 0:
-                log(f"[clips] building {out.name} failed: {r.stderr.decode()[-300:]}")
+            err = make_clip(chunks, out)
+            if err:
+                log(f"[clips] building {out.name} failed: {err}")
                 return
-            expected = len(chunks) * SEGMENT_SECONDS
+            expected = chunk_time(chunks[-1]) - chunk_time(chunks[0]) + SEGMENT_SECONDS
             duration = probe_duration(out)
             if duration is None or duration > expected * 2 + 10:
-                # Timestamps went wrong anyway: rebuild video-only by joining the
-                # chunks byte for byte (MPEG-TS allows it), which keeps the video's
-                # own continuous timestamps instead of per-chunk offsets.
-                log(f"[clips] {out.name} came out {duration}s for ~{expected}s of chunks, rebuilding video-only")
-                r = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y",
-                                    "-i", "concat:" + "|".join(str(c) for c in chunks), "-map", "0:v",
-                                    "-c", "copy", "-movflags", "+faststart", str(out)],
-                                   capture_output=True, timeout=300)
-                duration = probe_duration(out)
-                if r.returncode != 0 or duration is None or duration > expected * 2 + 10:
-                    log(f"[clips] rebuild of {out.name} still off ({duration}s)")
-                    duration = expected
+                log(f"[clips] {out.name} came out {duration}s for ~{expected:.0f}s of recording")
+                duration = round(expected)
             (self.dir / f"{inc.stem}.json").write_text(json.dumps(
                 {"duration": duration, "start": inc.start, "end": inc.end, "what": inc.what}))
             log(f"[clips] saved {out.name} (~{duration}s, {out.stat().st_size / 1e6:.1f} MB)")

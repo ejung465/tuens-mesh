@@ -118,6 +118,14 @@ recording continues until nobody has been in a zone for 6s. The clip
 rounded out to whole 2-second chunks, so expect a few seconds extra.
 Incidents longer than 10 minutes are split.
 
+Clips are timed by the camera's own clock, not by when the video reached
+the Mac. Over weak Wi-Fi the video arrives in bursts; with arrival times a
+clip froze and then raced through the backlog, but on the camera's clock it
+plays at an even 15 fps. Footage the Wi-Fi lost completely still shows as a
+pause (the on-screen clock jumps). If the camera's audio clock ever
+disagrees with its video by more than a second, the clip is saved without
+sound rather than coming out with a wrong length.
+
 Videos are capped at `recording.max_storage_gb` (15 GB). Past that, the
 oldest videos are deleted first, except **starred** ones (`stars.json`) and the
 newest; their pictures stay (up to `snapshots.keep_last`, 5000; starred
